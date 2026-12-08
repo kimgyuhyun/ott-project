@@ -54,10 +54,15 @@ try {
   if (-not (Test-Path $zip) -or (Get-Item $zip).Length -eq 0) { throw "log archive is empty" }
 
   # 3) encrypt with age public key (decrypt requires the private key from Bitwarden)
+  #    age and rclone are checked via $LASTEXITCODE: Windows PowerShell 5.1 does not throw on a
+  #    native command's non-zero exit, so without the check a failed upload reports OK.
   age -r $agePub -o $enc $zip
+  if ($LASTEXITCODE -ne 0) { throw "age encrypt failed (exit $LASTEXITCODE)" }
 
   # 4) upload the encrypted archive to R2 (logs/ prefix keeps it apart from db dumps)
-  rclone copy $enc $remote
+  #    Explicit connect/idle timeouts so a stalled upload fails into the catch below.
+  rclone copy $enc $remote --contimeout 30s --timeout 5m
+  if ($LASTEXITCODE -ne 0) { throw "rclone upload failed for ottlogs_$stamp.zip.age (exit $LASTEXITCODE)" }
 
   # 5) clean up local temp
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

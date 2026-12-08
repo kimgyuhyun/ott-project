@@ -84,7 +84,10 @@ DLQ 는 "크기"가 아니라 "유입"을 본다. 브로커측 큐 깊이를 주
 
 ### 가용성 감시
 - `security/ott-watchdog.ps1`: 서비스 상태 감시, 이상 시 알림
-- `security/ott-uptime.ps1`: 가동률 기록
+- `security/ott-uptime.ps1`: 1분마다 `https://laputa.kozow.com/` 를 호스트 안(`--resolve` 로 127.0.0.1)에서 본다. 가동률 기록(`uptime.log`), 다운·복구 알림. 다운이 이어지면 1시간 뒤, 그 뒤 6시간마다 다시 알린다
+  - **자동 복구**: "443 연결 자체가 안 되는데(code=0) 컨테이너는 실행 중"이 10분 넘게 이어지면 호스트 포트 포워딩이 끊긴 것으로 보고 `docker restart ott-nginx` → 10분 뒤에도 같으면 `docker desktop restart` 순으로 조치하고 각각 Discord 로 알린다. 2026-12-01 의 46시간 다운(Docker 엔진 재기동 뒤 포워딩만 끊김, 재부팅으로 풀림)과 9/10·9/16·10/14·11/12 의 code=0 장기 다운이 이 모양이었다
+  - **조치하지 않는 경우**: 배포 중(CD 러너의 `Runner.Worker` 프로세스, 손으로 돌린 `deploy*.ps1`), Docker 엔진 무응답, ott-nginx 미실행, nginx 가 뜬 지 10분 미만, HTTP 응답이 오는 다운(502 등은 nginx 가 살아 있다는 뜻). 한 다운에 Docker 재시작까지만 하고, nginx 재시작은 24시간 3회·Docker 재시작은 24시간 1회가 상한이다
+  - **확인 안 된 것**: nginx 재시작만으로 포워딩이 되살아나는지. 복구 알림에 어떤 조치 뒤에 풀렸는지 적히므로 사례가 쌓이면 판단한다. 판정·분기 로직은 `.\security\ott-uptime.ps1 -SelfTest` 로 시나리오 시험을 돌린다(실제 조치·알림 없음)
 
 ## 백업과 복구
 
@@ -92,12 +95,13 @@ DLQ 는 "크기"가 아니라 "유입"을 본다. 브로커측 큐 깊이를 주
 - **스크립트**: `security/db-backup.ps1`
 - **방식**: `pg_dump` + `pg_dumpall --globals-only` → age 로 암호화 → Cloudflare R2 업로드
 - **파일 두 개**: `db_<시각>.sql.age`(데이터)와 `globals_<시각>.sql.age`(롤). 복원할 때 globals를 먼저 적용해야 `GRANT`가 통과한다 — 2026-08-30 이전 백업에는 globals가 없어 그대로는 복원되지 않는다
-- **주기/보존**: 매일 새벽, 30일 보존 (호스트 예약 작업)
+- **주기/보존**: 매일 04:00, 30일 보존. 예약 작업 `ott-db-backup`(로그 백업 `ott-log-backup` 과 함께 `security/register-backup-tasks.ps1` 이 등록, 관리자 권한)
+- **실패 알림**: 어느 단계든 실패하면(`age`·`rclone` 은 종료 코드로 판정, `rclone` 은 연결 30초·무응답 5분 제한) 임시 파일을 지우고 Discord 로 알린다. 프로세스가 통째로 끝나 알림이 못 가는 경우는 04:15 점검이 "오늘 백업 없음"으로 잡는다. 예약 작업은 창이 닫혀 프로세스가 끝나지 않도록 `-NonInteractive -WindowStyle Hidden` 으로 돈다
 - **복구**: 절차는 `restore-runbook.md`. 개인키는 repo·서버가 아닌 별도 비밀번호 관리자에 보관한다
 
 ### 복원 검증
 - **스크립트**: `security/restore-drill.ps1` — 백업이 있다는 것과 복원이 된다는 것은 다르다. 그 차이를 정기적으로 확인한다
-- **매일(개인키 불필요)**: `-Mode Check` — 최신 백업의 존재·신선도·age 형식·크기 급변. `db-backup.ps1` 뒤에 이어서 돌린다
+- **매일(개인키 불필요)**: `-Mode Check` — 오늘 날짜 덤프와 그 짝 globals 의 존재·age 형식·크기 급변. 04:15 예약 작업 `ott-restore-check`(`security/register-restore-check-task.ps1`)로 `db-backup.ps1` 뒤에 돌고, 실패하면 Discord 로 알린다. 04:00 전에 손으로 돌리면 실패가 정상이다
 - **분기(개인키 필요)**: `-Mode Full -KeyFile <경로>` — 격리 스택(`-p ott-restore-test`)에 실제로 복원하고 스키마·데이터·`ott_app` 권한까지 확인 후 철거한다. 실서비스는 건드리지 않는다
 
 ### 로그 백업
