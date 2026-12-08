@@ -84,7 +84,10 @@ DLQ 는 "크기"가 아니라 "유입"을 본다. 브로커측 큐 깊이를 주
 
 ### 가용성 감시
 - `security/ott-watchdog.ps1`: 서비스 상태 감시, 이상 시 알림
-- `security/ott-uptime.ps1`: 가동률 기록
+- `security/ott-uptime.ps1`: 1분마다 `https://laputa.kozow.com/` 를 호스트 안(`--resolve` 로 127.0.0.1)에서 본다. 가동률 기록(`uptime.log`), 다운·복구 알림. 다운이 이어지면 1시간 뒤, 그 뒤 6시간마다 다시 알린다
+  - **자동 복구**: "443 연결 자체가 안 되는데(code=0) 컨테이너는 실행 중"이 10분 넘게 이어지면 호스트 포트 포워딩이 끊긴 것으로 보고 `docker restart ott-nginx` → 10분 뒤에도 같으면 `docker desktop restart` 순으로 조치하고 각각 Discord 로 알린다. 2026-12-01 의 46시간 다운(Docker 엔진 재기동 뒤 포워딩만 끊김, 재부팅으로 풀림)과 9/10·9/16·10/14·11/12 의 code=0 장기 다운이 이 모양이었다
+  - **조치하지 않는 경우**: 배포 중(CD 러너의 `Runner.Worker` 프로세스, 손으로 돌린 `deploy*.ps1`), Docker 엔진 무응답, ott-nginx 미실행, nginx 가 뜬 지 10분 미만, HTTP 응답이 오는 다운(502 등은 nginx 가 살아 있다는 뜻). 한 다운에 Docker 재시작까지만 하고, nginx 재시작은 24시간 3회·Docker 재시작은 24시간 1회가 상한이다
+  - **확인 안 된 것**: nginx 재시작만으로 포워딩이 되살아나는지. 복구 알림에 어떤 조치 뒤에 풀렸는지 적히므로 사례가 쌓이면 판단한다. 판정·분기 로직은 `.\security\ott-uptime.ps1 -SelfTest` 로 시나리오 시험을 돌린다(실제 조치·알림 없음)
 
 ## 백업과 복구
 
