@@ -49,16 +49,21 @@ psql:<stdin>:189145: ERROR:  role "ott_app" does not exist
 .\security\restore-drill.ps1 -Mode Check
 ```
 
-R2 의 최신 백업이 **존재하는가 / 26시간 안쪽인가 / age 파일 형식이 맞는가 / 직전보다 10% 넘게
-줄지 않았는가**를 본다. 복호화를 못 하므로 "복원이 된다"는 말은 할 수 없고, **"백업이 계속 오고
-있다"**만 보증한다. `db-backup.ps1` 뒤에 이어서 돌도록 호스트 예약 작업에 넣는다.
+R2 에 **오늘 날짜 덤프(`db_YYYYMMDD_*`)와 같은 시각의 `globals_*` 가 있는가 / age 파일 형식이 맞는가 /
+직전보다 10% 넘게 줄지 않았는가**를 본다. 복호화를 못 하므로 "복원이 된다"는 말은 할 수 없고,
+**"오늘 백업이 왔다"**만 보증한다. 04:00 `ott-db-backup` 뒤 04:15 `ott-restore-check` 예약 작업으로 돈다.
+날짜는 파일 이름으로 보므로 **04:00 전에 손으로 돌리면 실패가 정상**이다(그때는 오늘 백업이 아직 없다).
 
-실패하면:
+"최신 백업이 26시간 안쪽인가"만 보던 때는 하루가 빠져도 전날 백업이 24시간 15분 전이라 통과했다.
+2026-12-02 백업이 업로드 전에 끊겨 R2 에 없었는데 점검도 알림도 조용했던 이유다.
+
+실패하면(Discord 로 알림이 간다):
 
 | 메시지 | 뜻 | 할 일 |
 |---|---|---|
 | `no backups found` | R2 에 덤프가 없다 | rclone 설정과 백업 작업 등록 상태 확인 |
-| `latest backup is N hours old` | 백업이 멈췄다 | 예약 작업 로그, Discord 알림 이력 확인 |
+| `no database backup for today` | 오늘 04:00 백업이 실패했거나 돌지 않았다 | Discord 의 `DB backup FAILED` 알림 확인. 없으면 프로세스가 중간에 끝난 것 — 작업 스케줄러 기록(`Microsoft-Windows-TaskScheduler/Operational`)과 `%TEMP%` 에 남은 `db_*`·`globals_*` 확인(평문이 남아 있으면 지운다). 원인을 본 뒤 `.\security\db-backup.ps1` 을 손으로 한 번 돌린다 |
+| `today's globals file is missing` | 덤프만 올라가고 롤 파일이 없다 — 이 백업은 복원되지 않는다 | `db-backup.ps1` 의 globals 단계 확인 후 손으로 다시 돌린다 |
 | `does not look like an age file` | 엉뚱한 것이 올라갔다 | `db-backup.ps1` 의 age 단계 확인 |
 | `more than 10% smaller` | 덤프가 잘렸다 | 즉시 `-Mode Full` 로 실제 복원 확인 |
 

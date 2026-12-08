@@ -16,9 +16,9 @@
 #   두지 않겠다는 결정이고, 그 결정은 그대로 둔다. 그래서 훈련을 두 단으로 나눈다.
 #
 #     -Mode Check  (기본, 키 불필요) - 매일 백업 직후 자동으로 돌린다.
-#         R2 의 최신 덤프가 존재하는가 / 충분히 최근인가 / age 파일이 맞는가 /
+#         R2 에 오늘 날짜 덤프와 그 짝 globals 가 있는가 / age 파일이 맞는가 /
 #         크기가 직전 것과 크게 어긋나지 않는가. 복호화는 못 하지만
-#         "백업이 조용히 멈췄다", "덤프가 갑자기 쪼그라들었다"를 잡는다.
+#         "오늘 백업이 빠졌다", "덤프가 갑자기 쪼그라들었다"를 잡는다.
 #
 #     -Mode Full -KeyFile <경로>  (키 필요) - 사람이 분기마다 한 번 손으로 돌린다.
 #         내려받아 복호화하고, 격리된 빈 postgres 에 실제로 복원하고, 스키마와 데이터를
@@ -40,8 +40,7 @@ param(
     [ValidateSet('Check', 'Full')][string]$Mode = 'Check',
     [string]$KeyFile,
     [string]$DumpFile,
-    [string]$GlobalsFile,
-    [int]$MaxAgeHours = 26
+    [string]$GlobalsFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,9 +96,9 @@ function Remove-RestoreStack {
 
 # ---------------------------------------------------------------- Check 모드
 # 개인키 없이 확인할 수 있는 것만 본다. 여기서 통과했다고 복원이 된다는 뜻은 아니다 -
-# 그건 Full 모드만 말할 수 있다. 이 단계의 목적은 "백업이 계속 오고 있는가"다.
+# 그건 Full 모드만 말할 수 있다. 이 단계의 목적은 "오늘 백업이 왔는가"다.
 function Invoke-CheckMode {
-    Write-Host '=== VERIFY backup presence / freshness / size (no private key needed) ==='
+    Write-Host '=== VERIFY today''s backup / age header / size (no private key needed) ==='
 
     $lines = @(rclone lsl $Remote --include 'db_*.sql.age' 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "rclone could not read R2: $lines" }
@@ -119,10 +118,20 @@ function Invoke-CheckMode {
     $latest = $sorted[-1]
     Write-Host ("  latest: {0}  {1:yyyy-MM-dd HH:mm}  {2:N0} bytes  ({3} total)" -f $latest.Name, $latest.Time, $latest.Size, $sorted.Count)
 
-    # 1) 신선도 - 백업이 조용히 멈춘 경우를 잡는다. 이게 이 모드의 주된 목적이다.
-    $ageHours = [math]::Round(((Get-Date) - $latest.Time).TotalHours, 1)
-    if ($ageHours -gt $MaxAgeHours) { throw "latest backup is $ageHours hours old (limit $MaxAgeHours) - has the backup job stopped?" }
-    Write-Host "  freshness: $ageHours hours old - OK"
+    # 1) 오늘 백업 - 백업이 조용히 빠진 날을 잡는다. 이게 이 모드의 주된 목적이다.
+    #    "최신 백업이 26시간 안쪽인가"로 보던 때는 하루가 빠져도 전날 04:00 백업이 24시간 15분
+    #    전이라 통과했다(2026-12-02: 업로드 전에 프로세스가 끝나 그날 백업이 없었는데 점검은 OK).
+    #    그래서 파일 이름의 날짜로 "오늘 것이 있는가"를 본다. 04:00 백업 뒤에 돌리는 것이 전제라
+    #    04:00 전에 손으로 돌리면 실패가 정상이다.
+    $today = Get-Date -Format 'yyyyMMdd'
+    if ($latest.Name -notlike "db_${today}_*") { throw "no database backup for today (db_${today}_*.sql.age; latest is $($latest.Name)) - did the 04:00 backup fail or not run?" }
+
+    # 복원에는 같은 시각의 globals 가 짝으로 있어야 한다(Full 모드가 이 이름으로 가져온다).
+    $globalsName  = $latest.Name -replace '^db_', 'globals_'
+    $globalsFound = @(rclone lsf $Remote --include $globalsName 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw "rclone could not read R2: $globalsFound" }
+    if (-not ($globalsFound | Where-Object { "$_".Trim() -eq $globalsName })) { throw "today's globals file is missing: $globalsName - the database dump cannot be restored without it" }
+    Write-Host "  today: $($latest.Name) + $globalsName - OK"
 
     # 2) age 파일 형식 - 앞부분이 age 헤더여야 한다. 복호화가 아니라 형식만 본다.
     #    빈 파일이나 엉뚱한 것이 올라간 경우를 잡는다.

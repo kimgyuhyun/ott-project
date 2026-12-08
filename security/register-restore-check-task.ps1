@@ -33,8 +33,9 @@ if (-not (Test-Path $script)) { throw "점검 스크립트가 없다: $script" }
 # 이 작업은 백업과 의존물이 같다 — docker CLI(Docker Desktop 은 사용자 세션에서 돈다)와
 # rclone 설정(%APPDATA%\rclone\rclone.conf, 사용자 프로필 안). 그 조합으로 04:00 작업이
 # 실제로 매일 성공하고 있으므로, 검증된 쪽을 그대로 쓴다.
+# -NonInteractive -WindowStyle Hidden 은 백업 작업과 같은 이유다 — register-backup-tasks.ps1 머리말.
 $action = New-ScheduledTaskAction -Execute 'powershell' `
-            -Argument "-ExecutionPolicy Bypass -File `"$script`" -Mode Check"
+            -Argument "-NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -Mode Check"
 
 $trigger = New-ScheduledTaskTrigger -Daily -At '04:15'
 
@@ -48,10 +49,10 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
   -Principal $principal -Settings $settings -Force `
-  -Description '백업이 계속 도착하는지 매일 점검(존재·신선도·age 형식·크기 급변). 실패 시 디스코드 알림. 전체 복원 훈련은 개인키가 필요해 분기별 수동 — docs/restore-runbook.md' | Out-Null
+  -Description '오늘 백업이 도착했는지 매일 점검(오늘 날짜 덤프·globals 짝·age 형식·크기 급변). 실패 시 디스코드 알림. 전체 복원 훈련은 개인키가 필요해 분기별 수동 — docs/restore-runbook.md' | Out-Null
 
 Get-ScheduledTask -TaskName $taskName | Select-Object TaskName, State
 Write-Host ''
 Write-Host '등록 완료. 지금 한 번 돌려서 확인:'
 Write-Host "  powershell -ExecutionPolicy Bypass -File `"$script`" -Mode Check"
-Write-Host '알림 경로까지 확인하려면 백업이 26시간 넘게 없을 때 실패 알림이 오는지 보면 된다.'
+Write-Host '알림 경로까지 확인하려면 오늘 날짜 백업이 없을 때(04:00 전에 돌리면 된다) 실패 알림이 오는지 보면 된다.'

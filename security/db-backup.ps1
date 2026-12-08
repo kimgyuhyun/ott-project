@@ -74,12 +74,23 @@ try {
   }
 
   # 3) encrypt both with the age public key (decrypt requires the private key, held out of band)
+  #
+  #    Every native command below checks $LASTEXITCODE itself. Windows PowerShell 5.1 does not
+  #    turn a non-zero exit code into an exception, even with ErrorActionPreference=Stop, so a
+  #    failed age or rclone used to fall through to "backup OK" with nothing in R2 and no alert.
   age -r $agePub -o $tmpEnc $tmpSql
+  if ($LASTEXITCODE -ne 0) { throw "age encrypt failed for the database dump (exit $LASTEXITCODE)" }
   age -r $agePub -o $tmpGlobalsEnc $tmpGlobals
+  if ($LASTEXITCODE -ne 0) { throw "age encrypt failed for the globals dump (exit $LASTEXITCODE)" }
 
   # 4) upload the encrypted files to R2
-  rclone copy $tmpEnc $remote
-  rclone copy $tmpGlobalsEnc $remote
+  #
+  #    Connect and idle timeouts are explicit so a stalled upload ends as a failure (and reaches
+  #    the catch below) instead of hanging. The task's own time limit is 72h, far too late.
+  rclone copy $tmpEnc $remote --contimeout 30s --timeout 5m
+  if ($LASTEXITCODE -ne 0) { throw "rclone upload failed for db_$stamp.sql.age (exit $LASTEXITCODE)" }
+  rclone copy $tmpGlobalsEnc $remote --contimeout 30s --timeout 5m
+  if ($LASTEXITCODE -ne 0) { throw "rclone upload failed for globals_$stamp.sql.age (exit $LASTEXITCODE)" }
 
   # 5) clean up local temp files. The plaintext globals hold password hashes - do not leave them.
   Remove-Item $tmpSql, $tmpEnc, $tmpGlobals, $tmpGlobalsEnc -Force -ErrorAction SilentlyContinue
