@@ -687,7 +687,8 @@ function MyPageContent() {
                   <div className={styles.bannerIcon}>
                     <span className={styles.bannerIconText}>🌟</span>
                   </div>
-                  {userMembership ? (
+                  {/* 유효 구독이 없어도 서버는 status: EXPIRED 객체를 주므로 객체 유무가 아니라 상태로 가른다 */}
+                  {userMembership?.status === "ACTIVE" ? (
                     <>
                       <h3 className={styles.bannerTitle}>
                         {getKoreanPlanName(

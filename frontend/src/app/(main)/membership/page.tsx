@@ -208,8 +208,9 @@ export default function MembershipPage() {
             <Image
               src="/images/animations/membership_page.png"
               alt="멤버십 페이지"
-              width={600}
-              height={400}
+              width={2480}
+              height={901}
+              sizes="100vw"
               className={styles.membershipImage}
             />
           </div>

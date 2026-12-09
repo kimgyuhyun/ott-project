@@ -37,13 +37,37 @@ interface AnimeDetailModalProps {
 
 /**
  * 애니메이션 상세 정보 모달
- * 평점, 제목, 장르, 액션 버튼, 시놉시스, 탭 메뉴, 에피소드 목록 포함
+ * 비슷한 작품을 누르면 같은 모달에서 그 작품의 상세로 바꾼다. 작품마다 key 로 다시 마운트해
+ * 탭·에피소드·시청기록 같은 내부 상태가 이전 작품 것으로 남지 않게 한다.
  */
 export default function AnimeDetailModal({
   anime,
   isOpen,
   onClose,
 }: AnimeDetailModalProps) {
+  const [current, setCurrent] = useState<AnimeListItem>(anime);
+  return (
+    <AnimeDetailModalBody
+      key={current.aniId}
+      anime={current}
+      isOpen={isOpen}
+      onClose={onClose}
+      onSelectAnime={setCurrent}
+    />
+  );
+}
+
+/**
+ * 평점, 제목, 장르, 액션 버튼, 시놉시스, 탭 메뉴, 에피소드 목록 포함
+ */
+function AnimeDetailModalBody({
+  anime,
+  isOpen,
+  onClose,
+  onSelectAnime,
+}: AnimeDetailModalProps & {
+  onSelectAnime: (anime: AnimeListItem) => void;
+}) {
   // import해서 사용할 수 있는 함수 default는 기본 내보기이고 이름 변경해서 사용 가능함
   // default가 없으면 다른 파일에서 가져올때 { AnimeDetailModal } 이렇게 정확한 이름을 사용해야함
   // 파라미터로 전달받은 props 객체 값에 구조 분해 할당 문법을 사용해서 anime, isOpen, onClose 속성을 추출해 각각 변수에 할당함
@@ -1438,10 +1462,7 @@ export default function AnimeDetailModal({
                             ? anime.rating
                             : null
                         }
-                        onClick={() => {
-                          onClose();
-                          router.push(`/player?animeId=${itemId}`);
-                        }}
+                        onClick={() => onSelectAnime(anime)}
                       />
                     );
                   })}

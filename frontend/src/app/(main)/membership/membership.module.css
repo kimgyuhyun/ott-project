@@ -90,25 +90,19 @@
 }
 
 /* 멤버십 페이지 이미지 섹션 */
+/* 이미지가 검은 배경의 가로 배너(2480×901)라서, 위 히어로 영상처럼 화면 폭을 채우고 배경을 이미지와 같은 검정으로 둔다 */
 .membershipImageSection {
-  padding: 3rem 1.5rem;
-  background-color: #121212;
-  display: flex;
-  justify-content: center;
+  background-color: #000;
 }
 
 .membershipImageContainer {
-  max-width: 80rem;
   width: 100%;
-  display: flex;
-  justify-content: center;
 }
 
 .membershipImage {
-  max-width: 100%;
+  display: block;
+  width: 100%;
   height: auto;
-  border-radius: 0.5rem;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
 }
 
 /* 멤버십 설명 구간 */
