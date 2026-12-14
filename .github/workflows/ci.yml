@@ -313,7 +313,7 @@ jobs:
       # (실측: CI 32638019679 - "Playwright requires Node.js 20 or higher").
       # 버전은 frontend/Dockerfile 의 런타임(node:24-alpine)과 맞춘다. 20 은 EOL 이다.
       - name: Use Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -497,7 +497,7 @@ jobs:
       # 이미지 안의 빌드(node:24-alpine)와 같은 메이저로 맞춘다. 18 은 EOL 이고,
       # sharp 0.35 는 engines 가 >=20.9.0 이라 18 은 지원 범위 밖이었다(npm 은 경고만 낸다).
       - name: Use Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
