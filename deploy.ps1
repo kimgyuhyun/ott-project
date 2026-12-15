@@ -8,8 +8,8 @@
 #
 # Prerequisites (manual local deploy):
 #   - .env must already exist (decrypt from .env.enc with SOPS+age first).
-#   - Local clean images tagged ott-backend:clean / ott-frontend:clean must
-#     exist, OR set $env:APP_IMAGE / $env:FRONT_IMAGE to a ghcr digest.
+#   - Local clean images tagged ott-backend:clean / ott-frontend:clean / ott-migrate:clean must
+#     exist, OR set $env:APP_IMAGE / $env:FRONT_IMAGE / $env:MIGRATE_IMAGE to a ghcr digest.
 #
 # For the DEV stack instead (hot reload, egress OPEN - never expose publicly):
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
@@ -32,12 +32,25 @@ if (docker ps -q -f name=ott-app-2) {
 
 Write-Host '=== SECURE DEPLOY (prod + egress-locked) ==='
 # Monitoring is included so `--remove-orphans` does not delete prometheus/grafana/loki.
-docker compose `
-    -f docker-compose.yml `
-    -f docker-compose.prod.yml `
-    -f docker-compose.netlock.yml `
-    -f docker-compose.monitoring.yml `
-    up -d --remove-orphans
+# The post-deploy checks below reuse this same array, so they see the stack deployed here.
+$ComposeFiles = @(
+    '-f', 'docker-compose.yml',
+    '-f', 'docker-compose.prod.yml',
+    '-f', 'docker-compose.netlock.yml',
+    '-f', 'docker-compose.monitoring.yml'
+)
+
+# Database migrations run in a one-off container before the backend is (re)created: the
+# backend runs with Flyway disabled and holds no superuser credentials
+# (docs/adr/0013-migrate-outside-app.md). postgres has to be up first. A failure stops
+# here, before the full `up` below replaces anything else.
+docker compose @ComposeFiles up -d --no-deps postgres
+if ($LASTEXITCODE -ne 0) { throw 'docker compose up (postgres) failed' }
+Write-Host '=== Running database migrations (one-off migrate container) ==='
+docker compose @ComposeFiles --profile migrate run --rm migrate
+if ($LASTEXITCODE -ne 0) { throw "database migration failed (exit $LASTEXITCODE) - backend not replaced" }
+
+docker compose @ComposeFiles up -d --remove-orphans
 if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed' }
 
 # Security invariant: frontend must NOT reach the internet.
@@ -125,12 +138,7 @@ Write-Host '  ott-app -> socks -> 1.1.1.1: DENIED (ruleset)'
 # layout, so no ha overlay here.
 # Held in a variable rather than repeated per check: both post-deploy checks must see
 # the same stack, and two inline copies is exactly the drift the comment above warns of.
-$checkFiles = @(
-    '-f', 'docker-compose.yml',
-    '-f', 'docker-compose.prod.yml',
-    '-f', 'docker-compose.netlock.yml',
-    '-f', 'docker-compose.monitoring.yml'
-)
+$checkFiles = $ComposeFiles
 & .\security\check-container-hardening.ps1 -ComposeFiles $checkFiles
 
 # [SECURITY 2026-09-02] DB account privileges (PLATFORM 4절). The runtime account has a

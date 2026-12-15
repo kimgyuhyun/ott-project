@@ -58,6 +58,12 @@ services:
       MAIL_SOCKS_HOST: ott-smtp-proxy
       MAIL_SOCKS_PORT: "1080"
 
+  migrate:                              # [SECURITY 2026-12-15] 일회성 Flyway 컨테이너(prod.yml 참고)
+    # postgres 에만 닿으면 된다. data 는 internal 이라 아웃바운드도 없다.
+    # root 자격 증명을 가진 컨테이너라 default(웹)·proxy·obs 어디에도 붙이지 않는다.
+    networks:
+      - data
+
   # --- 아웃바운드 프록시 2개 -------------------------------------------------
   # squid 는 [proxy, egress], sockd 는 [proxy, smtpout] 이다. 둘 다 data 망에는 붙이지 않는다.
   # 설정은 nginx 와 같은 방식으로 러너 작업폴더 밖(C:/ott-deploy/config)에서 ro 마운트한다.

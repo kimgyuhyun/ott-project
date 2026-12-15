@@ -17,7 +17,7 @@
 #
 # Prerequisites:
 #   - .env must exist (decrypt from .env.enc with SOPS+age first).
-#   - Images must exist locally, OR set $env:APP_IMAGE / $env:FRONT_IMAGE.
+#   - Images must exist locally, OR set $env:APP_IMAGE / $env:FRONT_IMAGE / $env:MIGRATE_IMAGE.
 #   - First-time switch to the 2-instance layout: run deploy.ps1 style full up
 #     once with the ha overlay (see FIRST RUN below), then use this script.
 #
@@ -93,6 +93,20 @@ Write-Host '=== Updating non-backend services (incl. monitoring) ==='
 # backends come up, because the backends have no other way out.
 docker compose @ComposeFiles up -d --remove-orphans --no-deps postgres redis kafka rabbitmq frontend nginx loki prometheus grafana alloy ott-egress-proxy ott-smtp-proxy
 if ($LASTEXITCODE -ne 0) { throw 'docker compose up (non-backend) failed' }
+
+# --- 1b. Database migrations, before any backend is touched -------------------
+# The backends run with Flyway disabled and hold no superuser credentials; migrations run
+# here in a one-off container instead (docs/adr/0013-migrate-outside-app.md). It sits
+# after step 1 because postgres must be up, and before step 2 so the NEW schema is in
+# place while the OLD backends are still serving - which is why migrations must stay
+# backward compatible (expand/contract, see the caveat at the top of this file).
+# A failure stops the deploy here: no instance has been drained or replaced yet, so the
+# old backends keep serving against the schema as it was before the failed migration.
+# `--rm` removes the container when it exits, so nothing is left for the
+# `--remove-orphans` of the next deploy to find.
+Write-Host '=== Running database migrations (one-off migrate container) ==='
+docker compose @ComposeFiles --profile migrate run --rm migrate
+if ($LASTEXITCODE -ne 0) { throw "database migration failed (exit $LASTEXITCODE) - no backend was replaced, the previous release is still serving" }
 
 # --- 2. Backend instances, one at a time --------------------------------------
 # Each instance is drained from nginx before it is replaced. Draining the next instance
