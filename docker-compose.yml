@@ -30,12 +30,14 @@ services:                         # 서비스 정의 시작
     container_name: ott-postgres  # 컨테이너 이름
     restart: unless-stopped
     logging: *default-logging
-    env_file: # .env 파일에서 환경변수 로드
-      - .env
     environment:                  # 환경 변수 설정
       POSTGRES_DB: ${DB_NAME}     # 데이터베이스 이름
       POSTGRES_USER: ${DB_USERNAME}             # 데이터베이스 사용자명
       POSTGRES_PASSWORD: ${DB_PASSWORD}         # 데이터베이스 비밀번호
+      # initdb 의 20-least-privilege.sh 가 빈 볼륨에서 앱 계정을 만들 때 읽는다.
+      # env_file 로 .env 전체를 넣지 않으므로 필요한 두 개만 여기서 넘긴다.
+      DB_APP_USERNAME: ${DB_APP_USERNAME}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
     # [2026-07-28] 쿼리 단위 관측 — Redis 라이트백 적용 전후 비교용.
     # 1200 RPS 에서 Hikari 풀(20/20)이 고갈되는데, 어떤 쿼리가 커넥션을 얼마나
     # 잡는지 볼 수단이 없었다. 순정 postgres:15 는 shared_preload_libraries 가

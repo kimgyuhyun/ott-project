@@ -19,6 +19,7 @@
 - 프론트엔드는 아웃바운드가 없다 → 감염돼도 채굴 풀·C2로 나가지 못해 무력화된다
 - 프론트엔드는 데이터 계층에도 속하지 않는다 → 뚫려도 DB·브로커로 횡이동 불가
 - 프론트엔드는 `.env` 를 받지 않는다(`env_file` 없음) → 뚫려도 DB·결제·OAuth 시크릿이 환경변수에 없다. 배포 스크립트가 시크릿류 이름이 없는지 확인한다
+- postgres·redis 도 `.env` 를 통째로 받지 않는다 → postgres 는 자기 비밀번호 2개(`POSTGRES_PASSWORD`, `DB_APP_PASSWORD`)만 환경변수로, redis 는 `command` 의 `--requirepass` 로만 받는다. 배포 스크립트가 그 밖의 시크릿류 이름이 없는지 확인한다
 - 정의는 `docker-compose.netlock.yml`. **배포 시 이 파일이 빠지면 egress가 다시 열린다**
 
 ### 관측 스택 분리 (2026-11-20)
