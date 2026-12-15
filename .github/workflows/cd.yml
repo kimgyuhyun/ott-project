@@ -109,7 +109,7 @@ jobs:
           "run_id=$runId"                   | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "expected_commit=$expectedCommit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      # merge-multiple 로 4개 아티팩트(backend/frontend/프록시 2개)를 ci-digests\ 한 폴더에 모은다.
+      # merge-multiple 로 5개 아티팩트(backend/frontend/프록시 2개/migrate)를 ci-digests\ 한 폴더에 모은다.
       # proxies 는 matrix 잡이라 아티팩트 이름에 이미지명이 들어가 있다(ci.yml 참고).
       - name: Download the image digests published by that CI run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -152,11 +152,12 @@ jobs:
           }
 
           $pinned = [ordered]@{}
-          foreach ($n in 'ott-backend', 'ott-frontend', 'ott-egress-proxy', 'ott-smtp-proxy') {
+          foreach ($n in 'ott-backend', 'ott-frontend', 'ott-egress-proxy', 'ott-smtp-proxy', 'ott-migrate') {
             $pinned[$n] = Read-PinnedImage $n
           }
 
-          # 이미지 4개가 같은 커밋에서 나왔는지 확인한다. 섞이면 무엇이 돌고 있는지 특정할 수 없다.
+          # 이미지 5개가 같은 커밋에서 나왔는지 확인한다. 섞이면 무엇이 돌고 있는지 특정할 수 없다.
+          # migrate 가 섞이면 앱과 다른 커밋의 스키마가 적용된다.
           $commits = @($pinned.Values | ForEach-Object { $_.Commit } | Sort-Object -Unique)
           if ($commits.Count -ne 1) { throw "image digests come from different commits: $($commits -join ', ')" }
           $sha = $commits[0]
@@ -171,10 +172,12 @@ jobs:
           $frontImage = $pinned['ott-frontend'].Ref
           $squidImage = $pinned['ott-egress-proxy'].Ref
           $sockdImage = $pinned['ott-smtp-proxy'].Ref
+          $migrateImage = $pinned['ott-migrate'].Ref
           Write-Host "commit=$sha"
           Write-Host "pinned backend : $appImage"
           Write-Host "pinned frontend: $frontImage"
           Write-Host "pinned proxies : $squidImage / $sockdImage"
+          Write-Host "pinned migrate : $migrateImage"
 
           # --- 1) DB 백업 (age 암호화, 실패해도 진행) ---
           # 평문 .sql을 backups\에 남기지 않는다: 덤프는 TEMP에 뜨고 즉시 암호화한 뒤
@@ -246,7 +249,7 @@ jobs:
           # 이미지 4개 전부 같은 상태였다. 즉 배포 직전 "고정"이 레지스트리 이름이 아니라
           # 로컬 이름을 가리키고 있었고, :clean 태그가 언제 붙었는지에 따라 값이 뒤집혔다.
           Write-Host '=== PULL from ghcr (by digest) ==='
-          foreach ($img in $appImage, $frontImage, $squidImage, $sockdImage) {
+          foreach ($img in $appImage, $frontImage, $squidImage, $sockdImage, $migrateImage) {
             docker pull $img; if ($LASTEXITCODE -ne 0) { throw "pull failed: $img" }
           }
 
@@ -256,6 +259,7 @@ jobs:
           docker tag $frontImage "ghcr.io/$owner/ott-frontend:$sha"
           docker tag $squidImage "ghcr.io/$owner/ott-egress-proxy:$sha"
           docker tag $sockdImage "ghcr.io/$owner/ott-smtp-proxy:$sha"
+          docker tag $migrateImage "ghcr.io/$owner/ott-migrate:$sha"
 
           # --- 4) 보안 게이트: pull된 이미지에 마이너 IOC 없는지 스캔 ---
           # 오탐 방지를 위해 "특정성 높은 IOC만 대소문자 구분"으로 검사한다.
@@ -331,6 +335,9 @@ jobs:
           $env:SOCKD_IMAGE = $sockdImage
           $env:SQUID_PULL_POLICY = 'never'
           $env:SOCKD_PULL_POLICY = 'never'
+          # deploy-rolling.ps1 이 백엔드 교체 전에 이 이미지로 마이그레이션을 실행한다(docs/adr/0013).
+          $env:MIGRATE_IMAGE = $migrateImage
+          $env:MIGRATE_PULL_POLICY = 'never'
           .\deploy-rolling.ps1
           if ($LASTEXITCODE -ne 0) { throw 'rolling deploy failed' }
           docker exec ott-nginx nginx -t; if ($LASTEXITCODE -ne 0) { throw 'nginx -t failed' }
@@ -343,6 +350,7 @@ jobs:
           docker tag $frontImage ott-frontend:clean
           docker tag $squidImage ott-egress-proxy:clean
           docker tag $sockdImage ott-smtp-proxy:clean
+          docker tag $migrateImage ott-migrate:clean
 
           # --- 6) 검증: 백엔드 헬스 + 프론트엔드 egress 차단(보안 불변식) ---
           # 기동 직후엔 백엔드가 아직 listen 전이라 wget이 'connection refused'(stderr)를 낸다.
