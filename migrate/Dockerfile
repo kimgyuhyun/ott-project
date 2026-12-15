@@ -35,6 +35,13 @@ ENV FLYWAY_LOCATIONS=filesystem:/flyway/sql,filesystem:/flyway/callbacks \
     FLYWAY_CONNECT_RETRIES_INTERVAL=5 \
     REDGATE_DISABLE_TELEMETRY=true
 
+# PostgreSQL 이외의 JDBC 드라이버를 지운다. 베이스는 Cassandra·GCP·Snowflake·Oracle 등 드라이버를
+# 전부 싣고 있고, 이 컨테이너는 그중 postgresql-*.jar 하나만 쓴다. 수정판이 있는 CRITICAL 이
+# 실제로 여기서 나왔다(Cassandra 드라이버가 끌고 온 netty-handler 4.1.94, CVE-2026-75595).
+# 베이스의 아래 레이어에는 파일이 남지만, 컨테이너와 이미지 스캔이 보는 파일시스템에서는 사라진다.
+RUN find /flyway/drivers -mindepth 1 -maxdepth 1 ! -name 'postgresql-*.jar' -exec rm -rf {} + \
+ && ls /flyway/drivers/postgresql-*.jar
+
 # 베이스 이미지는 USER 가 없어 root 로 돈다. 쓰는 곳은 JVM 의 /tmp 뿐이고 compose 가
 # tmpfs 로 연다.
 USER 10001:10001
