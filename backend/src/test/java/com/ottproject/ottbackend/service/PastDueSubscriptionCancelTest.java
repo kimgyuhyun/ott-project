@@ -384,6 +384,21 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
+    @DisplayName("should select the past-due subscription when period-end cancellation takes effect")
+    void myMembershipPrefersPastDueAtScheduledCancellationTime() {
+        LocalDateTime end = LocalDateTime.of(2026, 12, 15, 12, 0);
+        savePastDueFromBatch(end);
+        MembershipSubscription ending =
+                MembershipSubscription.createSubscription(user, plan, end.minusDays(5), end);
+        ending.scheduleCancellationAtPeriodEnd();
+        subscriptionRepository.save(ending);
+
+        var membership = membershipQueryMapper.findMyMembership(user.getId(), end);
+
+        assertThat(membership.status).isEqualTo(MembershipSubscriptionStatus.PAST_DUE);
+    }
+
+    @Test
     @DisplayName("should immediately cancel when the past-due subscription ends at the cancellation time")
     void cancelPastDueAtEndTime() {
         LocalDateTime end = LocalDateTime.of(2026, 12, 15, 12, 0);
