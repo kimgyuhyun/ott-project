@@ -1,8 +1,9 @@
 -- [SECURITY 2026-07-18] Postgres 최소권한 앱 계정 (분리형)
 --
 -- 목적: 앱 런타임 커넥션을 슈퍼유저(root)에서 DML 전용 계정(ott_app)으로 낮춘다.
---       flyway 마이그레이션은 계속 root(권한 계정)로 돌므로 DDL/ALTER 권한은
---       ott_app 에 주지 않는다. 즉 뚫린 앱이 런타임에 스키마를 바꾸거나
+--       flyway 마이그레이션은 root(권한 계정)로 돌므로 DDL/ALTER 권한은
+--       ott_app 에 주지 않는다. [2026-12-15] 마이그레이션은 앱이 아니라 일회성
+--       migrate 컨테이너가 실행한다(docs/adr/0013). 즉 뚫린 앱이 런타임에 스키마를 바꾸거나
 --       테이블을 드롭할 수 없다. 기존 테이블 소유권은 root 에 그대로 둔다.
 --
 -- [2026-07-28] 이 파일은 "이미 돌고 있는 DB"에 손으로 거는 용도로 유지한다.
@@ -41,6 +42,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE root IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ott_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE root IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO ott_app;
+
+-- 5) [2026-12-15] 마이그레이션 이력은 런타임 계정이 고치지 못하게 한다.
+--    3)·4) 가 flyway_schema_history 에도 쓰기 권한을 붙인다. 이력 행을 지우거나 바꾸면 다음
+--    배포의 Flyway 가 적용된 마이그레이션을 다시 돌리거나 건너뛴다. SELECT 는 남긴다.
+--    새 볼륨에서는 이 테이블이 initdb 뒤에 생기므로 initdb 가 아니라 migrate 컨테이너의
+--    afterMigrate 콜백(migrate/callbacks/afterMigrate.sql)이 같은 회수를 매 배포 끝에 한다.
+REVOKE INSERT, UPDATE, DELETE ON TABLE flyway_schema_history FROM ott_app;
 
 -- 확인용(선택): 부여된 권한 조회
 -- \dp public.*

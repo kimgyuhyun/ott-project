@@ -14,6 +14,8 @@
 #   So one missing .env line silently puts the application on the postgres SUPERUSER:
 #   the app starts, the smoke tests pass, the deploy goes green, and nothing anywhere
 #   says the privilege boundary is gone.
+#   (2026-12-15: the compose side is now ${DB_APP_USERNAME:?...} and fails instead of
+#   falling back. The initdb side still skips silently, so the role checks below stay.)
 #
 #   Two things make that hard to notice later. initdb.d only runs when the data volume
 #   is first created, so editing those scripts never touches a live cluster - the account
@@ -77,6 +79,26 @@ $pgSuper = Get-ContainerEnv -Id $pgId -Key 'POSTGRES_USER'
 $pgDb    = Get-ContainerEnv -Id $pgId -Key 'POSTGRES_DB'
 if (-not $pgSuper -or -not $pgDb) { throw 'SECURITY INVARIANT FAILED: postgres container exposes no POSTGRES_USER/POSTGRES_DB - cannot determine which account is the superuser' }
 
+# [SECURITY 2026-12-15] The superuser password lives in postgres and nowhere else
+# (docs/adr/0013-migrate-outside-app.md). Migrations run in a one-off container that is
+# gone by the time this runs, so no running container other than postgres has a reason
+# to hold it. This used to be false everywhere it mattered: env_file: .env put it into
+# app, redis and frontend, and the backends also carried it as SPRING_FLYWAY_PASSWORD -
+# so a least-privilege runtime account meant nothing once any of those was compromised.
+# Compared by value, not by key name, because the leak arrives under whatever name .env
+# or an overlay happens to use. Only the KEY names are ever printed.
+$pgPassword = Get-ContainerEnv -Id $pgId -Key 'POSTGRES_PASSWORD'
+if (-not $pgPassword) { throw 'SECURITY INVARIANT FAILED: postgres container exposes no POSTGRES_PASSWORD - cannot check where the superuser password has spread' }
+$leaks = @()
+foreach ($id in $ids) {
+    if ($id -eq $pgId) { continue }
+    $insp = (docker inspect $id | Out-String | ConvertFrom-Json)[0]
+    $keys = @($insp.Config.Env | Where-Object { $_.Contains('=') -and $_.Substring($_.IndexOf('=') + 1) -ceq $pgPassword } | ForEach-Object { $_.Substring(0, $_.IndexOf('=')) })
+    if ($keys.Count -gt 0) { $leaks += "$($insp.Name.TrimStart('/')): $($keys -join ', ')" }
+}
+if ($leaks.Count -gt 0) { throw "SECURITY INVARIANT FAILED: the postgres superuser password is in the environment of running containers other than postgres ($($leaks -join '; ')). A compromise of any of them is a compromise of the whole database cluster." }
+Write-Host "  superuser password: only in postgres ($(@($ids).Count - 1) other running container(s) checked)"
+
 # Every instance must agree. Checking only one would miss the case where a single backend
 # was recreated with a stale env and is the one running as superuser.
 $appUsers = @()
@@ -85,7 +107,13 @@ foreach ($id in $appIds) {
     $name = $insp.Name.TrimStart('/')
     $u    = Get-ContainerEnv -Id $id -Key 'SPRING_DATASOURCE_USERNAME'
     if (-not $u) { throw "SECURITY INVARIANT FAILED: $name has no SPRING_DATASOURCE_USERNAME - it would fall back to the datasource default rather than the least-privilege account" }
-    if ($u -eq $pgSuper) { throw "SECURITY INVARIANT FAILED: $name connects to postgres as '$u', which is the SUPERUSER account. This is the `${DB_APP_USERNAME:-root} fallback in docker-compose.prod.yml firing because DB_APP_USERNAME is missing from .env - the application is running with unrestricted database rights." }
+    if ($u -eq $pgSuper) { throw "SECURITY INVARIANT FAILED: $name connects to postgres as '$u', which is the SUPERUSER account - the application is running with unrestricted database rights." }
+    # [SECURITY 2026-12-15] Embedded Flyway must be off. Migrations belong to the one-off
+    # migrate container; an instance that migrates on startup needs DDL rights, and with the
+    # superuser password gone from its env it would either fail to start or be holding a
+    # credential it should not have. Positive signal: the exact value 'false'.
+    $fly = Get-ContainerEnv -Id $id -Key 'SPRING_FLYWAY_ENABLED'
+    if ($fly -ne 'false') { throw "SECURITY INVARIANT FAILED: $name has SPRING_FLYWAY_ENABLED='$fly' (expected 'false') - the application would run migrations itself instead of the migrate container" }
     $appUsers += $u
 }
 $distinct = @($appUsers | Sort-Object -Unique)
@@ -103,9 +131,10 @@ $flags = Get-PgScalar -Id $pgId -User $pgSuper -Db $pgDb -Sql "select rolsuper::
 if (-not $flags)                        { throw "SECURITY INVARIANT FAILED: the application connects as '$appUser' but no such role exists in postgres. security/initdb/20-least-privilege.sh only runs when the data volume is first created, so it cannot have created it on this cluster." }
 if ($flags -ne 'false false false false') { throw "SECURITY INVARIANT FAILED: role '$appUser' has escalated privileges (rolsuper rolcreatedb rolcreaterole rolbypassrls = $flags). Expected all false." }
 
-# DDL separation. Flyway runs migrations as the superuser on purpose (SPRING_FLYWAY_USER
-# in docker-compose.prod.yml), so the runtime account must not be able to change the
-# schema. Without this, an account can be non-superuser and still own everything.
+# DDL separation. Migrations run in the one-off migrate container (docker-compose.prod.yml,
+# service migrate) as the schema owner, never in the application, so the runtime account
+# must not be able to change the schema. Without this, an account can be non-superuser
+# and still own everything.
 $ddl = Get-PgScalar -Id $pgId -User $pgSuper -Db $pgDb -Sql "select has_schema_privilege('$appUser','public','CREATE')::text;"
 if ($ddl -ne 'false') { throw "SECURITY INVARIANT FAILED: role '$appUser' can CREATE in schema public (got '$ddl') - the runtime account has DDL rights it should not have." }
 
