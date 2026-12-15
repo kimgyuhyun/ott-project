@@ -36,7 +36,11 @@
         WHERE s.user_id = #{userId}
           AND s.start_at &lt;= #{now}
           AND (s.status = 'PAST_DUE' OR s.end_at IS NULL OR s.end_at >= #{now})
-        ORDER BY CASE WHEN s.end_at &lt; #{now} THEN 1 ELSE 0 END, s.start_at DESC
+        ORDER BY CASE s.status
+                   WHEN 'ACTIVE' THEN 0
+                   WHEN 'PAST_DUE' THEN 1
+                   ELSE 2
+                 END, s.start_at DESC
         LIMIT 1
     </select>
 
