@@ -18,6 +18,8 @@
 - 인터넷이 실제로 필요한 백엔드(OAuth·메일·결제·외부 API)만 별도 egress 네트워크에 연결
 - 프론트엔드는 아웃바운드가 없다 → 감염돼도 채굴 풀·C2로 나가지 못해 무력화된다
 - 프론트엔드는 데이터 계층에도 속하지 않는다 → 뚫려도 DB·브로커로 횡이동 불가
+- 프론트엔드는 `.env` 를 받지 않는다(`env_file` 없음) → 뚫려도 DB·결제·OAuth 시크릿이 환경변수에 없다. 배포 스크립트가 시크릿류 이름이 없는지 확인한다
+- postgres·redis 도 `.env` 를 통째로 받지 않는다 → postgres 는 자기 비밀번호 2개(`POSTGRES_PASSWORD`, `DB_APP_PASSWORD`)만 환경변수로, redis 는 `command` 의 `--requirepass` 로만 받는다. 배포 스크립트가 그 밖의 시크릿류 이름이 없는지 확인한다
 - 정의는 `docker-compose.netlock.yml`. **배포 시 이 파일이 빠지면 egress가 다시 열린다**
 
 ### 관측 스택 분리 (2026-11-20)
@@ -87,8 +89,7 @@ fail-closed라 로그인·회원가입까지 막힌다 — 프록시는 가용�
 - 분리가 의미를 가지려면 **마이그레이션 계정의 자격 증명이 앱에 없어야 한다.** 그래서 앱은 내장
   Flyway 를 끄고(`SPRING_FLYWAY_ENABLED=false`) 런타임 계정(`ott_app`) 정보만 받는다. 마이그레이션은
   배포 스크립트가 백엔드 교체 전에 띄우는 일회성 `migrate` 컨테이너가 한다. 슈퍼유저 비밀번호는
-  `postgres` 와 그 컨테이너에만 있고, `.env` 전체를 받던 redis·frontend·postgres 는 필요한 키만
-  받는다. `security/check-db-privileges.ps1` 이 배포마다 "postgres 외 실행 컨테이너의 환경변수에
+  `postgres` 와 그 컨테이너에만 있다(redis·frontend·postgres 의 `.env` 제거는 위 네트워크 절). `security/check-db-privileges.ps1` 이 배포마다 "postgres 외 실행 컨테이너의 환경변수에
   슈퍼유저 비밀번호가 없다"와 "앱의 `SPRING_FLYWAY_ENABLED` 가 false" 를 확인한다
   ([ADR 0013](adr/0013-migrate-outside-app.md))
 - 런타임 계정은 `flyway_schema_history` 를 읽기만 한다. 쓰기 권한은 migrate 컨테이너의

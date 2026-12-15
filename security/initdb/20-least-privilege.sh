@@ -21,8 +21,8 @@ set -e
 : "${DB_APP_PASSWORD:=}"
 
 # 둘 중 하나라도 비면 계정을 만들지 않는다. 비밀번호 없는 로그인 계정이
-# 생기는 것보다 낫다. 운영 조합(prod.yml)은 두 값을 필수로 받아 이 분기에 오지 않는다.
-# 개발 스택처럼 값을 주지 않는 곳에서만 탄다.
+# 생기는 것보다 낫다. 운영 조합에서는 앱(prod.yml)이 두 값을 필수로 받아, 값이 없으면
+# compose 단계에서 배포가 실패하므로 이 분기에 오지 않는다. 개발 스택처럼 값을 주지 않는 곳에서만 탄다.
 if [ -z "$DB_APP_USERNAME" ] || [ -z "$DB_APP_PASSWORD" ]; then
     echo "[least-privilege] DB_APP_USERNAME/DB_APP_PASSWORD 미설정 — 앱 계정 생성을 건너뜁니다."
     exit 0

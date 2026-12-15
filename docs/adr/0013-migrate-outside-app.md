@@ -2,7 +2,7 @@
 
 - 상태: 채택 (2026-12-15)
 - 관련: `migrate/Dockerfile`, `migrate/callbacks/afterMigrate.sql`, `docker-compose.prod.yml`
-  (`migrate`·`app`·`redis`·`frontend`·`postgres`), `docker-compose.netlock.yml`, `deploy-rolling.ps1`,
+  (`migrate`·`app`), `docker-compose.netlock.yml`, `deploy-rolling.ps1`,
   `deploy.ps1`, `security/check-db-privileges.ps1`, `.github/workflows/ci.yml`·`cd.yml`,
   [0002](0002-rolling-deploy-sequential.md), [0005](0005-kafka-no-auth.md),
   [0010](0010-ci-hands-digest-to-cd.md)
@@ -45,9 +45,8 @@
 - 앱: `SPRING_FLYWAY_ENABLED=false`, `SPRING_FLYWAY_*` 자격 증명 삭제, `DB_PASSWORD=""` 로
   `.env` 값을 덮는다. 런타임 계정은 `${DB_APP_USERNAME:?}`·`${DB_APP_PASSWORD:?}` 로 필수가 되어
   `root` 폴백이 사라졌다.
-- redis·frontend·postgres: `env_file: !reset []`. postgres 는 `POSTGRES_*` 와 initdb 가 읽는
-  `DB_APP_USERNAME/PASSWORD` 만 받는다. base `docker-compose.yml` 은 개발 스택과 같이 쓰므로
-  건드리지 않았다.
+- redis·frontend·postgres 가 `.env` 전체를 받던 문제는 같은 시기의 별도 변경(PR #276 frontend,
+  #277 postgres·redis)이 `env_file` 을 없애 해결했다. 이 ADR 은 그 위에서 앱과 migrate 만 다룬다.
 - `flyway_schema_history` 쓰기 회수: initdb 의 기본 권한이 이 테이블에도 SIUD 를 붙인다.
   이 테이블은 initdb 뒤 첫 마이그레이션이 만들고 기본 권한은 특정 테이블을 뺄 수 없으므로,
   initdb 가 아니라 migrate 의 `afterMigrate` 콜백이 매 실행 끝에 회수한다(이미 회수됐으면
@@ -108,7 +107,7 @@ DB CREATE 권한으로 가능) 확인, 백업·복구 훈련 절차의 계정 �
 
 `env_file` 을 서비스마다 다른 파일로 두는 안. 비밀 원본이 `.env.enc` 하나(SOPS)라 CD 의 복호화와
 `.env.enc` 관리가 서비스 수만큼 늘어난다. 지금 `.env` 가 필요 없는 서비스는 아예 받지 않게 하는
-것(`!reset`)으로 같은 효과를 낸다. app 은 여전히 `.env` 전체를 받지만, 그 안의 슈퍼유저 비밀번호는
+것(#276·#277 의 `env_file` 제거)으로 같은 효과를 낸다. app 은 여전히 `.env` 전체를 받지만, 그 안의 슈퍼유저 비밀번호는
 `DB_PASSWORD=""` 로 덮고 불변식이 값으로 확인한다.
 
 ## 결과
@@ -121,10 +120,8 @@ DB CREATE 권한으로 가능) 확인, 백업·복구 훈련 절차의 계정 �
   인스턴스가 기동하다 실패해 health 대기(180초)를 다 쓰고서야 멈췄다. Flyway 는 PostgreSQL 에서
   마이그레이션 하나를 트랜잭션으로 감싸므로 실패한 파일은 되돌려지고, 그 앞까지 적용된 파일은
   남는다(`[non-transactional]` 표시가 붙은 `CONCURRENTLY` 파일은 예외).
-- **이 변경을 처음 배포할 때 redis·frontend·postgres 가 재생성된다**(환경변수가 바뀌므로).
-  Redis 는 영속화가 꺼져 있어 전원 로그아웃되고 DB 에 아직 안 내려간 시청 진행률이 사라진다.
-  postgres 재생성 동안 앱 커넥션이 끊겼다 다시 붙는다. 실사용자가 없는 전제(CLAUDE.md)에서
-  받아들인다.
+- 이 변경이 바꾸는 서비스 정의는 app 두 인스턴스(롤링 교체)뿐이다. redis·postgres 재생성에 따른
+  로그아웃·진행률 유실은 #277 배포에서 생기는 영향이다.
 - `cd.yml` 은 digest 5개를 요구한다. 이 변경 이전 CI 실행의 `ci_run_id` 로 되돌리는 롤백은
   `image-digest-ott-migrate` 가 없어 실패한다. 그 릴리스로는 revert 커밋 → CI → CD 로 간다.
 - `docker-compose.netlock.yml` 은 이제 prod.yml 없이 쓸 수 없다(`migrate` 에 이미지가 없다는
