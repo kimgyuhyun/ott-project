@@ -215,6 +215,30 @@ class RecurringBillingServiceTest {
     }
 
     @Test
+    @DisplayName("사용자가 해지한(PAST_DUE + 자동갱신 off) 구독은 대기 큐에 남은 재시도 메시지로 청구하지 않는다")
+    void pastDueCanceledByUserIsSkipped() {
+        sub.scheduleCancellationAtPeriodEnd(); // 재시도 대기 중 사용자 해지 → 상태는 PAST_DUE, autoRenew=false
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
+
+        service.retryBilling(SUB_ID, 1); // 해지 전에 예약돼 있던 1차 재시도 메시지(attempt=retryCount 라 스테일 가드는 통과)
+
+        verifyNoInteractions(paymentMethodRepository, paymentGateway, attemptRecorder);
+    }
+
+    @Test
+    @DisplayName("should skip the payment gateway when a queued retry arrives for a canceled past-due subscription")
+    void canceledPastDueSubscriptionIsSkipped() {
+        sub.applyImmediateCancellation(LocalDateTime.now());
+        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.CANCELED);
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
+
+        service.retryBilling(SUB_ID, 1);
+
+        verify(subscriptionRepository).findByIdForUpdate(SUB_ID);
+        verifyNoInteractions(paymentMethodRepository, paymentGateway, attemptRecorder);
+    }
+
+    @Test
     @DisplayName("스테일 메시지(attempt ≠ retryCount)는 건너뛴다 - 중복 청구 방지")
     void staleRetryMessageIsSkipped() {
         sub.recordDeclinedCharge(LocalDateTime.now(), "CARD_DECLINED", "2차 실패"); // 스윕이 먼저 재시도해서 카운트가 이미 올라감(=2)
@@ -541,6 +565,60 @@ class RecurringBillingServiceTest {
         service.runRecurringBilling();
 
         assertThat(livenessGauge()).isGreaterThan(stale);
+    }
+
+    @Test
+    @DisplayName("should skip a sweep candidate canceled before the subscription is reloaded")
+    void sweepSkipsCandidateCanceledBeforeReload() {
+        sub.applyImmediateCancellation(LocalDateTime.now());
+        given(membershipSubscriptionQueryMapper.findSubscriptionsForBilling(anyList(), any()))
+                .willReturn(List.of(mapperShapedSubscription(SUB_ID)));
+        given(subscriptionRepository.findById(SUB_ID)).willReturn(Optional.of(sub));
+
+        service.runRecurringBilling();
+
+        verify(subscriptionRepository).findById(SUB_ID);
+        verifyNoInteractions(paymentMethodRepository, attemptRecorder, paymentGateway);
+        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("should preserve cancellation when an in-flight charge is declined")
+    void declinedChargePreservesCancellation() {
+        LocalDateTime now = LocalDateTime.now();
+        sub.applyImmediateCancellation(now.minusSeconds(1));
+        LocalDateTime nextBillingAt = sub.getNextBillingAt();
+        int retryCount = sub.getRetryCount();
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
+
+        service.finishCharge(SUB_ID, RecurringBillingService.ChargeOutcome.declined("CARD_DECLINED", "거절"), now);
+
+        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.CANCELED);
+        assertThat(sub.getNextBillingAt()).isEqualTo(nextBillingAt);
+        assertThat(sub.getRetryCount()).isEqualTo(retryCount);
+        verifyNoInteractions(billingRetryPublisher, notificationService);
+    }
+
+    @Test
+    @DisplayName("should retain the paid period and schedule cancellation when an in-flight charge succeeds")
+    void successfulChargeExtendsCanceledSubscriptionWithoutRenewal() {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime originalEnd = sub.getEndAt();
+        sub.applyImmediateCancellation(now.minusSeconds(1));
+        Payment payment = pendingPayment();
+        var charge = new PaymentGateway.ChargeResult();
+        charge.providerPaymentId = "imp_canceled";
+        charge.paidAt = now;
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
+        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(payment));
+
+        service.finishCharge(SUB_ID, RecurringBillingService.ChargeOutcome.charged(PAYMENT_ID, charge), now);
+
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.ACTIVE);
+        assertThat(sub.getEndAt()).isEqualTo(originalEnd.plusMonths(1));
+        assertThat(sub.isAutoRenew()).isFalse();
+        assertThat(sub.isCancelAtPeriodEnd()).isTrue();
     }
 
     @Test

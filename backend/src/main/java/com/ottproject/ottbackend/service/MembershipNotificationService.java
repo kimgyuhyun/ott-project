@@ -68,6 +68,17 @@ public class MembershipNotificationService { // 알림 메일 서비스
         send(msg); // 발송
     }
 
+    public void sendPastDueCancellation(User user) {
+        if (user == null || user.getEmail() == null) return;
+        SimpleMailMessage msg = new SimpleMailMessage();
+        msg.setFrom(fromEmail);
+        msg.setTo(user.getEmail());
+        msg.setSubject("[OTT] 멤버십 정기결제 해지 안내");
+        msg.setText("결제가 완료되지 않은 상태에서 정기결제를 해지하셨습니다. 이후 결제 재시도는 진행되지 않습니다. "
+                + "결제가 실패한 시점부터 멤버십 혜택은 이용할 수 없으며, 다시 이용하시려면 새로 구독해 주세요.");
+        send(msg);
+    }
+
     /**
      * 플랜 변경 완료 안내 메일 발송
      * - 다운그레이드 시 다음 결제일부터 적용 완료 안내

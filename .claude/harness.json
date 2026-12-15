@@ -1,0 +1,64 @@
+{
+  "scenariosDir": "docs/harness/scenarios",
+  "specDoc": "CLAUDE.md",
+  "prdDir": "docs/adr",
+  "adrDir": "docs/adr",
+  "buildOrder": "",
+  "issuesDoc": "",
+  "glossary": "",
+  "conventions": "CLAUDE.md",
+  "securityExceptions": "backend/.trivyignore",
+  "yellowLedger": "",
+  "designTokens": "frontend/src/app/globals.css",
+  "baseBranch": "main",
+  "branch": "fix/issue-{N}",
+  "test": "(cd backend && ./gradlew test)",
+  "testFile": "(cd backend && ./gradlew test --tests \"$(basename {file} .java)\")",
+  "testFiles": "set -f; j=''; for f in {files}; do case \"$f\" in *.java) j=\"$j --tests $(basename \"$f\" .java)\" ;; esac; done; (cd backend && ./gradlew test $j)",
+  "testGlobs": ["backend/src/test/*Test.java"],
+  "coverage": "",
+  "verify": "(cd backend && ./gradlew build) && (cd frontend && npm run lint && npx tsc --noEmit && npm run build)",
+  "typecheck": "(cd backend && ./gradlew compileJava compileTestJava) && (cd frontend && npx tsc --noEmit)",
+  "audit": "(cd frontend && npm audit --audit-level=high)",
+  "migrate": "",
+  "e2e": "",
+  "e2eInstall": "",
+  "e2eReport": "",
+  "e2eConfig": "",
+  "e2eDir": "",
+  "srcGlobs": ["backend/src/main", "frontend/src"],
+  "generatedGlobs": ["**/build/**", "**/.next/**", "**/node_modules/**"],
+  "blockedCommands": [
+    {
+      "pattern": "\\bdocker(\\s+|-)compose\\b.*\\bup\\b",
+      "unless": "netlock|docker-compose\\.dev\\.yml|docker-compose\\.e2e\\.yml",
+      "reason": "netlock 오버레이 없이 compose up 하면 프론트 아웃바운드가 열린다(2026-06 XMRig 침해 원인). 배포는 deploy-rolling.ps1, 개발 스택은 docker compose -f docker-compose.yml -f docker-compose.dev.yml up 으로 띄운다. .claude/hooks/block-bare-compose.js 와 같은 규칙이다(Codex 는 그 훅을 읽지 않는다)"
+    },
+    {
+      "pattern": "\\bdocker\\s+run\\b",
+      "unless": null,
+      "reason": "compose 네트워크 밖에서 컨테이너를 띄워 아웃바운드 차단과 app/data 망 분리를 우회한다. 테스트 DB 는 Testcontainers 가 띄운다. .claude/hooks/block-bare-compose.js 와 같은 규칙이다"
+    },
+    {
+      "pattern": "\\bgit\\b.*\\bpush\\b.*\\s(--force|-f)\\b",
+      "unless": null,
+      "reason": "원격 이력을 덮어써 되돌릴 수 없다"
+    },
+    {
+      "pattern": "\\bgit\\b.*\\breset\\b.*\\s--hard\\b",
+      "unless": null,
+      "reason": "커밋하지 않은 변경이 사라진다"
+    },
+    {
+      "pattern": "\\bgit\\b.*\\bbranch\\b.*\\s-D\\b",
+      "unless": null,
+      "caseSensitive": true,
+      "reason": "병합하지 않은 브랜치를 지운다. 병합된 브랜치는 git branch -d 로 지운다"
+    },
+    {
+      "pattern": "\\bgit\\s+clean\\b",
+      "unless": null,
+      "reason": "추적하지 않는 파일이 지워져 되돌릴 수 없다"
+    }
+  ]
+}

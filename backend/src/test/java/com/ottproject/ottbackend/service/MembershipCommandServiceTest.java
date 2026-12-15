@@ -95,10 +95,10 @@ class MembershipCommandServiceTest {
     // ===== 해지 =====
 
     @Test
-    @DisplayName("해지 - 자동갱신만 끊고 말일 해지 예약, 만료일까지 혜택 유지(ACTIVE)")
+    @DisplayName("should schedule period-end cancellation and send the existing notice when the subscription is active")
     void cancelSchedulesAtPeriodEndAndKeepsBenefits() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
-                .willReturn(Optional.of(sub));
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of(sub));
 
         service.cancel(1L, cancelReq(null));
 
@@ -123,8 +123,8 @@ class MembershipCommandServiceTest {
     @DisplayName("해지 - 멱등키를 처리 '전에' 선삽입한다(제약이 동시 요청을 판정해야 하므로)")
     void cancelInsertsIdempotencyKeyBeforeProcessing() {
         given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.empty());
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
-                .willReturn(Optional.of(sub));
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of(sub));
 
         service.cancel(1L, cancelReq("key-1"));
 
@@ -149,10 +149,10 @@ class MembershipCommandServiceTest {
     }
 
     @Test
-    @DisplayName("유효한 구독이 없으면 해지할 수 없다 - 400")
+    @DisplayName("should return 400 when there is no eligible subscription")
     void cancelWithoutSubscriptionIsRejected() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
-                .willReturn(Optional.empty());
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of());
 
         assertThatThrownBy(() -> service.cancel(1L, cancelReq(null)))
                 .isInstanceOf(ResponseStatusException.class)
