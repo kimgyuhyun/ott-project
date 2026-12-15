@@ -87,15 +87,17 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE) // 컨테이너 URL 을 쓰기 위해 자동 대체를 끈다
-@Import({MyBatisSliceTestSupport.class, MembershipCommandService.class, MembershipReadService.class,
-    MembershipNotificationService.class, RecurringBillingService.class, PastDueSubscriptionCancelTest.Metrics.class})
+@Import({
+    MyBatisSliceTestSupport.class,
+    MembershipCommandService.class,
+    MembershipReadService.class,
+    MembershipNotificationService.class,
+    RecurringBillingService.class,
+    PastDueSubscriptionCancelTest.Metrics.class
+})
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("testcontainers") // testFast 가 제외하는 태그. 컨테이너를 띄우는 값이 비싸서 편집 직후 되먹임용 실행에서는 뺀다.
-@TestPropertySource(
-        properties = {
-            "spring.flyway.enabled=true",
-            "spring.jpa.hibernate.ddl-auto=validate"
-        })
+@TestPropertySource(properties = {"spring.flyway.enabled=true", "spring.jpa.hibernate.ddl-auto=validate"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED) // 서비스가 자기 트랜잭션으로 실제 커밋하게 한다
 class PastDueSubscriptionCancelTest {
 
@@ -129,12 +131,23 @@ class PastDueSubscriptionCancelTest {
     @Autowired
     private MembershipSubscriptionQueryMapper queryMapper;
 
-    @Autowired private MembershipQueryMapper membershipQueryMapper;
-    @Autowired private MembershipReadService readService;
-    @Autowired private RecurringBillingService billingService;
-    @Autowired private PaymentRepository paymentRepository;
-    @Autowired private PlatformTransactionManager transactionManager;
-    @Autowired private JdbcTemplate jdbc;
+    @Autowired
+    private MembershipQueryMapper membershipQueryMapper;
+
+    @Autowired
+    private MembershipReadService readService;
+
+    @Autowired
+    private RecurringBillingService billingService;
+
+    @Autowired
+    private PaymentRepository paymentRepository;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Autowired
     private IdempotencyKeyRepository idempotencyKeyRepository;
@@ -145,10 +158,17 @@ class PastDueSubscriptionCancelTest {
     @Autowired
     private MembershipPlanRepository planRepository;
 
-    @MockitoBean private JavaMailSender mailSender;
-    @MockitoBean private PaymentGateway gateway;
-    @MockitoBean private BillingAttemptRecorder attemptRecorder;
-    @MockitoBean private BillingRetryPublisher retryPublisher;
+    @MockitoBean
+    private JavaMailSender mailSender;
+
+    @MockitoBean
+    private PaymentGateway gateway;
+
+    @MockitoBean
+    private BillingAttemptRecorder attemptRecorder;
+
+    @MockitoBean
+    private BillingRetryPublisher retryPublisher;
 
     private User user;
     private MembershipPlan plan;
@@ -165,7 +185,8 @@ class PastDueSubscriptionCancelTest {
         plan = planRepository.findByCode("BASIC_MONTHLY").orElseThrow();
         SecurityUtil security = mock(SecurityUtil.class);
         given(security.requireCurrentUserId(any())).willReturn(user.getId());
-        mvc = MockMvcBuilders.standaloneSetup(new MembershipController(readService, service, security)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new MembershipController(readService, service, security))
+                .build();
     }
 
     /**
@@ -249,7 +270,8 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
-    @DisplayName("should return 200 and persist immediate cancellation when a batch-created past-due subscription has expired")
+    @DisplayName(
+            "should return 200 and persist immediate cancellation when a batch-created past-due subscription has expired")
     void cancelPastDueFromBatchViaHttp() throws Exception {
         Long id = savePastDueFromBatch(LocalDateTime.now());
 
@@ -259,7 +281,8 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
-    @DisplayName("should return 200 and persist immediate cancellation when a webhook-created past-due subscription has time remaining")
+    @DisplayName(
+            "should return 200 and persist immediate cancellation when a webhook-created past-due subscription has time remaining")
     void cancelPastDueFromWebhookViaHttp() throws Exception {
         Long id = savePastDueFromWebhook(LocalDateTime.now());
 
@@ -273,8 +296,9 @@ class PastDueSubscriptionCancelTest {
     void cancelAllEligibleSubscriptions() throws Exception {
         LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         LocalDateTime activeEnd = now.plusDays(10);
-        Long activeId = subscriptionRepository.save(MembershipSubscription.createSubscription(
-                user, plan, now.minusDays(20), activeEnd)).getId();
+        Long activeId = subscriptionRepository
+                .save(MembershipSubscription.createSubscription(user, plan, now.minusDays(20), activeEnd))
+                .getId();
         Long batchId = savePastDueFromBatch(now);
         Long webhookId = savePastDueFromWebhook(now);
 
@@ -300,16 +324,19 @@ class PastDueSubscriptionCancelTest {
 
         assertImmediateCancellation(canceledId);
         assertThat(queryMapper.findSubscriptionsForBilling(List.of("ACTIVE", "PAST_DUE"), now.plusDays(4)))
-                .extracting(MembershipSubscription::getId).containsExactly(renewingId);
+                .extracting(MembershipSubscription::getId)
+                .containsExactly(renewingId);
     }
 
     @Test
-    @DisplayName("should send one past-due cancellation email with the specified copy when multiple past-due rows are canceled")
+    @DisplayName(
+            "should send one past-due cancellation email with the specified copy when multiple past-due rows are canceled")
     void cancelSendsOnePastDueNoticeAndClearsPlanChange() {
         LocalDateTime now = LocalDateTime.now();
         Long batchId = savePastDueFromBatch(now);
         Long webhookId = savePastDueFromWebhook(now);
-        MembershipSubscription scheduled = subscriptionRepository.findById(webhookId).orElseThrow();
+        MembershipSubscription scheduled =
+                subscriptionRepository.findById(webhookId).orElseThrow();
         scheduled.schedulePlanChange(plan, now.plusDays(20), PlanChangeType.DOWNGRADE);
         subscriptionRepository.save(scheduled);
 
@@ -347,14 +374,15 @@ class PastDueSubscriptionCancelTest {
         LocalDateTime end = LocalDateTime.of(2026, 12, 15, 12, 0);
         Long id = savePastDueFromBatch(end.plusHours(1));
 
-        try (MockedStatic<LocalDateTime> clock = org.mockito.Mockito.mockStatic(
-                LocalDateTime.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+        try (MockedStatic<LocalDateTime> clock =
+                org.mockito.Mockito.mockStatic(LocalDateTime.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             clock.when(LocalDateTime::now).thenReturn(end);
             service.cancel(user.getId(), noKey());
         }
 
         assertImmediateCancellation(id);
-        assertThat(subscriptionRepository.findById(id).orElseThrow().getCanceledAt()).isEqualTo(end);
+        assertThat(subscriptionRepository.findById(id).orElseThrow().getCanceledAt())
+                .isEqualTo(end);
     }
 
     @Test
@@ -371,7 +399,8 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
-    @DisplayName("should wait and retain the committed active renewal when cancellation tries to read before charge finalization commits")
+    @DisplayName(
+            "should wait and retain the committed active renewal when cancellation tries to read before charge finalization commits")
     void cancelWaitsForCommittedRenewal() throws Exception {
         LocalDateTime chargeAt = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         LocalDateTime renewedEnd = chargeAt.plusMonths(1);
@@ -383,7 +412,12 @@ class PastDueSubscriptionCancelTest {
         Long paymentId = paymentRepository.save(charge).getId();
         var outcome = new RecurringBillingService.ChargeOutcome(
                 RecurringBillingService.ChargeOutcome.Result.CHARGED,
-                paymentId, "issue-272-provider-payment", chargeAt, "https://example.com/receipt", null, null);
+                paymentId,
+                "issue-272-provider-payment",
+                chargeAt,
+                "https://example.com/receipt",
+                null,
+                null);
         var renewalWritten = new CountDownLatch(1);
         var releaseRenewal = new CountDownLatch(1);
         var tx = new TransactionTemplate(transactionManager);
@@ -397,10 +431,15 @@ class PastDueSubscriptionCancelTest {
             }));
             try {
                 assertThat(renewalWritten.await(10, TimeUnit.SECONDS)).isTrue();
-                var cancellation = workers.submit(() -> cancelViaHttp().andReturn().getResponse().getStatus());
+                var cancellation = workers.submit(
+                        () -> cancelViaHttp().andReturn().getResponse().getStatus());
                 await().atMost(Duration.ofSeconds(3)).until(() -> cancellation.isDone() || cancelIsWaitingForRow());
-                assertThat(cancellation.isDone()).as("cancellation waits before renewal commits").isFalse();
-                assertThat(cancelIsWaitingForRow()).as("PostgreSQL reports a row lock wait").isTrue();
+                assertThat(cancellation.isDone())
+                        .as("cancellation waits before renewal commits")
+                        .isFalse();
+                assertThat(cancelIsWaitingForRow())
+                        .as("PostgreSQL reports a row lock wait")
+                        .isTrue();
                 releaseRenewal.countDown();
                 renewal.get(10, TimeUnit.SECONDS);
                 assertThat(cancellation.get(10, TimeUnit.SECONDS)).isEqualTo(200);
@@ -411,9 +450,14 @@ class PastDueSubscriptionCancelTest {
 
         var persisted = subscriptionRepository.findById(subscriptionId).orElseThrow();
         var payment = paymentRepository.findById(paymentId).orElseThrow();
-        System.out.printf("renewal race: status=%s endAt=%s autoRenew=%s payment=%s lostRenewals=%d runs=1 workers=2 elapsedMs=%d%n",
-                persisted.getStatus(), persisted.getEndAt(), persisted.isAutoRenew(), payment.getStatus(),
-                renewedEnd.equals(persisted.getEndAt()) ? 0 : 1, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        System.out.printf(
+                "renewal race: status=%s endAt=%s autoRenew=%s payment=%s lostRenewals=%d runs=1 workers=2 elapsedMs=%d%n",
+                persisted.getStatus(),
+                persisted.getEndAt(),
+                persisted.isAutoRenew(),
+                payment.getStatus(),
+                renewedEnd.equals(persisted.getEndAt()) ? 0 : 1,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         assertThat(persisted.getStatus()).isEqualTo(MembershipSubscriptionStatus.ACTIVE);
         assertThat(persisted.getEndAt()).isEqualTo(renewedEnd);
         assertThat(persisted.isAutoRenew()).isFalse();
@@ -422,16 +466,20 @@ class PastDueSubscriptionCancelTest {
     }
 
     private boolean cancelIsWaitingForRow() {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                """
                 select exists(select 1 from pg_stat_activity
                     where datname = current_database() and wait_event_type = 'Lock'
                     and cardinality(pg_blocking_pids(pid)) > 0
                     and query ilike '%subscriptions%' and query ilike '%for %update%')
-                """, Boolean.class));
+                """,
+                Boolean.class));
     }
 
     private ResultActions cancelViaHttp() throws Exception {
-        return mvc.perform(post("/api/memberships/cancel").contentType(MediaType.APPLICATION_JSON).content("{}"));
+        return mvc.perform(post("/api/memberships/cancel")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"));
     }
 
     private void assertImmediateCancellation(Long id) {
