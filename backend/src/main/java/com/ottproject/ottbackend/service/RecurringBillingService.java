@@ -267,7 +267,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      */
     private void billSubscription(Long subscriptionId, LocalDateTime now) {
         ChargePlan plan = self.prepareSweep(subscriptionId); // 1단계: 조회 + 계획 (짧은 트랜잭션)
-        if (plan == null) { // 주기 앵커 없음 / 구독 사라짐
+        if (plan == null) { // 다시 조회한 구독은 청구 대상이 아님
             return; // 다음 구독 처리
         }
         ChargeOutcome outcome = attemptCharge(plan); // 2단계: 트랜잭션 밖에서 PG 호출
@@ -286,6 +286,12 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 subscriptionRepository.findById(subscriptionId).orElse(null);
         if (sub == null) { // 조회 시점 이후에 삭제됨
             log.warn("청구 대상 구독 없음 - subscriptionId: {}", subscriptionId);
+            return null;
+        }
+        MembershipSubscriptionStatus status = sub.getStatus();
+        if ((status != MembershipSubscriptionStatus.ACTIVE && status != MembershipSubscriptionStatus.PAST_DUE)
+                || !sub.isAutoRenew()
+                || sub.isCancelAtPeriodEnd()) {
             return null;
         }
         ChargePlan plan = planFor(sub);
@@ -431,6 +437,9 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 extendAfterSuccess(sub, now);
             }
             case DECLINED -> {
+                if (!sub.isAutoRenew()) {
+                    return; // 청구 시도 이후 해지된 구독에는 재시도를 예약하지 않는다.
+                }
                 // 연체 전환 + 실패 기록 + 재시도 카운트 증가를 한 번에(엔티티가 짝을 보장)
                 int nextRetry = sub.recordDeclinedCharge(now, outcome.lastErrorCode(), outcome.lastErrorMessage());
 
@@ -454,9 +463,13 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      * 청구 성공 후 구독 연장/복구 (정상 경로와 대사 확정 경로 공통)
      */
     private void extendAfterSuccess(MembershipSubscription sub, LocalDateTime now) {
+        boolean renewalDisabled = !sub.isAutoRenew();
         LocalDateTime start = sub.getEndAt() != null && sub.getEndAt().isAfter(now) ? sub.getEndAt() : now; // 연장 시작점 계산
         LocalDateTime newEnd = start.plusMonths(sub.getMembershipPlan().getPeriodMonths()); // 새 종료 시각 계산
         sub.renewUntil(newEnd, now); // 기간/청구일 갱신 + 상태 복구 + 던닝 기록 초기화
+        if (renewalDisabled) {
+            sub.scheduleCancellationAtPeriodEnd();
+        }
     }
 
     /**
