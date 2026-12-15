@@ -229,8 +229,6 @@ services:                         # 서비스 정의 시작
     container_name: ott-frontend
     restart: unless-stopped
     logging: *default-logging
-    env_file: # .env 파일에서 환경변수 로드
-      - .env
     environment:
        NEXT_PUBLIC_BACKEND_ORIGIN: http://ott-app:8090  # 컨테이너 내부 통신
        NEXT_PUBLIC_FRONTEND_ORIGIN: http://127.0.0.1  # 외부 접속용
