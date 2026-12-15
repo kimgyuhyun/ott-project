@@ -149,6 +149,11 @@ services:
       - /app/logs:noexec,nosuid,nodev,size=128m,mode=1777
     mem_limit: 2g
     cpus: 2.0
+    # Spring graceful shutdown(Boot 3.5 기본, timeout-per-shutdown-phase 기본 30s)보다 길어야 한다.
+    # 없으면 Docker 기본 10s 뒤 SIGKILL 이라, 롤링 교체 때 drain 뒤에도 처리 중인 요청이 끊긴다.
+    # 30s 근거: 청구 경로 최악 = paymentRestTemplate(연결 3s + 읽기 10s) × 토큰·청구 2회 = 26s.
+    # ha.yml 의 app2 는 extends 로 이 값을 상속한다.
+    stop_grace_period: 35s
 
   frontend: # Next.js 프론트엔드 서비스
     image: ${FRONT_IMAGE:-ott-frontend:clean}  # CD가 FRONT_IMAGE=ghcr digest 로 덮어씀. 수동 배포 기본값=로컬 클린 이미지
