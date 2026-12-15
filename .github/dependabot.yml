@@ -103,6 +103,16 @@ updates:
   # GitHub Actions 워크플로우
   # 메이저를 무시하지 않는다. 액션 메이저는 대개 액션 런타임 교체(node20 → node24)라,
   # 막아두면 러너가 옛 런타임을 내릴 때 워크플로가 깨진다. 자동 머지하지 않는 것은 위와 같다.
+  # 일회성 마이그레이션 이미지의 flyway/flyway 베이스(docs/adr/0013). 버전은 backend/build.gradle 의
+  # flyway-core 와 같아야 하므로(체크섬·이력 테이블 형식) 태그는 손으로 함께 올리고, 여기서는
+  # 같은 태그의 digest 갱신만 받는다.
+  - package-ecosystem: "docker"
+    directory: "/migrate"
+    schedule:
+      interval: "daily"
+    ignore:
+      - dependency-name: "flyway/flyway"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

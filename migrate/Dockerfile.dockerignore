@@ -1,0 +1,5 @@
+# 빌드 컨텍스트는 저장소 루트다. 이미지에 들어갈 두 경로만 남기고 전부 뺀다
+# (.env 같은 비밀 파일이 컨텍스트로 넘어가지 않게 하는 것도 이 파일의 역할이다).
+*
+!backend/src/main/resources/db/migration/
+!migrate/callbacks/
