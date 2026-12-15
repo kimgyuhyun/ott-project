@@ -147,4 +147,7 @@ ADR 0004의 RabbitMQ 지연 큐와 ADR 0007의 정기결제 스윕 배치를 사
 - `npm run build`, TypeScript `--noEmit`, 관리 페이지 Prettier 검사 통과. `npm run lint`는 오류 0건, 경고 113건이다. 관리 페이지의 두 경고는 변경 전에도 있던 미사용 예외 변수와 `loadPaymentHistory` 효과 의존성이다.
 - `spotlessCheck` 통과. Spotless가 바꾼 테스트 파일은 공백 차이만 별도 커밋했다. 하네스의 이름 대조는 Java 포맷으로 줄바꿈된 `@DisplayName` 4개를 세지 못한다. 최종 JUnit XML을 승인된 시나리오 문장과 직접 대조해 12개가 모두 실행·통과했음을 확인했다.
 - 프론트 변경과 Java 포맷 적용 후 전체 백엔드 테스트를 다시 실행했다. Testcontainers를 포함해 120개 클래스의 612건 통과, 실패·오류·스킵 0건이다. 최종 경합 재실행은 갱신 유실 1회 중 0회(272ms), `ACTIVE`, `endAt=2027-01-15T16:59:11`, `autoRenew=false`, 결제 `SUCCEEDED`, 해지 응답 HTTP 200이다.
-- 브라우저 해지 전후 캡처는 확인 안 함.
+- 격리 E2E 스택에서 `9495f45`로 빌드한 백엔드와 프론트엔드를 기동했다. Chrome에서 만료일이 지난 배치 구독과 만료일 전 웹훅 구독으로 각각 실제 로그인하고 관리 화면에서 해지했다. 두 건의 해지 응답은 HTTP 200이었다.
+- 두 사례 모두 해지 전 재시도 안내와 결제 수단 변경·멤버십 해지 버튼이 보였다. 해지 후에는 전용 완료 문구와 `새로 구독하기` 링크가 보였고, 만료 예정일까지 이용 가능 안내와 `다시 시작하기`는 화면에 없었다.
+- 해지 API의 멤버십 상태는 배치 사례에서 `EXPIRED`, 웹훅 사례에서 `CANCELED`였다. 격리 PostgreSQL에서 두 행 모두 `CANCELED`, `auto_renew=false`, `canceled_at` 기록을 확인했다.
+- 브라우저 캡처는 배치 해지 전후(`issue-272-batch-before.png`, `issue-272-batch-after.png`)와 웹훅 해지 전후(`issue-272-webhook-before.png`, `issue-272-webhook-after.png`)를 작업 보고에 첨부했다.
