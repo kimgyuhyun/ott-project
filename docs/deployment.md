@@ -51,7 +51,7 @@
 |---|---|---|
 | `docker-compose.yml` | 기본 서비스 정의 | O |
 | `docker-compose.prod.yml` | 운영 오버레이. 일회성 `migrate` 서비스(`profiles: [migrate]`)도 여기 있다 — 평소 `up` 에는 안 뜨고 배포 스크립트가 `--profile migrate run --rm` 으로만 실행한다 | O |
-| `docker-compose.netlock.yml` | egress 차단·망분리 + 클린 이미지 고정. `migrate` 를 `data` 망 하나에만 붙인다(prod.yml 없이는 쓸 수 없다) | O |
+| `docker-compose.netlock.yml` | egress 차단·망분리 + 클린 이미지 고정. `migrate` 를 postgres 와만 공유하는 `dbmigrate` 망에 붙인다(prod.yml 없이는 쓸 수 없다) | O |
 | `docker-compose.monitoring.yml` | Prometheus/Grafana/Loki | O |
 | `docker-compose.dev.yml` | 개발용 오버레이 (구 override.yml, 자동병합 방지 위해 개명) | X |
 | `docker-compose.ha.yml` | 백엔드 2인스턴스 오버레이 (무중단 배포용). prod+netlock 뒤에 붙여 쓴다 | 필요 시 |

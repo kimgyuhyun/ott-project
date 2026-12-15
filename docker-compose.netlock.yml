@@ -59,10 +59,16 @@ services:
       MAIL_SOCKS_PORT: "1080"
 
   migrate:                              # [SECURITY 2026-12-15] 일회성 Flyway 컨테이너(prod.yml 참고)
-    # postgres 에만 닿으면 된다. data 는 internal 이라 아웃바운드도 없다.
-    # root 자격 증명을 가진 컨테이너라 default(웹)·proxy·obs 어디에도 붙이지 않는다.
+    # postgres 에만 닿으면 된다. data 망에는 무인증 kafka(ADR 0005 는 data 망에 백엔드만 있다는
+    # 전제)와 redis·rabbitmq 가 있으므로 붙이지 않고, postgres 와만 공유하는 dbmigrate 망에 둔다.
+    # root 자격 증명을 가진 컨테이너라 default(웹)·proxy·obs 에도 붙이지 않는다.
     networks:
-      - data
+      - dbmigrate
+
+  postgres:
+    # base 의 data 에 더해 dbmigrate 에도 붙는다. 이 망에 있는 것은 postgres 와 migrate 뿐이다.
+    networks:
+      - dbmigrate
 
   # --- 아웃바운드 프록시 2개 -------------------------------------------------
   # squid 는 [proxy, egress], sockd 는 [proxy, smtpout] 이다. 둘 다 data 망에는 붙이지 않는다.
@@ -156,6 +162,9 @@ networks:
   data:
     internal: true                      # [SECURITY 2026-07-18] 데이터 계층도 인터넷 차단
                                         # (base에서 일반 bridge로 두면 netlock 배포 시 DB/브로커가 egress를 되찾는 회귀 발생)
+  dbmigrate:
+    internal: true                      # [SECURITY 2026-12-15] postgres ↔ migrate 전용. 인터넷 불가.
+                                        # migrate 를 data 에 두면 kafka·redis·rabbitmq 에도 닿는다(ADR 0013).
   proxy:
     internal: true                      # [SECURITY 2026-08-07] app ↔ 프록시 전용. 인터넷 불가.
                                         # frontend 가 있는 default 와 분리해야 하는 이유는 헤더 주석 참고.

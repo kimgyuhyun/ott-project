@@ -41,7 +41,8 @@
   CI 가 앱과 같은 커밋으로 빌드 → Trivy → push → digest 아티팩트를 올리고, CD 는 0010 대로 그
   digest 를 `MIGRATE_IMAGE` 로 넘긴다.
 - `migrate` 서비스(`profiles: [migrate]`)는 `env_file` 없이 `FLYWAY_URL/USER/PASSWORD` 와 런타임
-  계정 이름만 받는다. 망은 `data` 하나(internal)다.
+  계정 이름만 받는다. 망은 postgres 와만 공유하는 `dbmigrate` 하나(internal)이고 `data` 에는
+  붙지 않는다(아래 "ADR 0005 와의 관계").
 - 앱: `SPRING_FLYWAY_ENABLED=false`, `SPRING_FLYWAY_*` 자격 증명 삭제, `DB_PASSWORD=""` 로
   `.env` 값을 덮는다. 런타임 계정은 `${DB_APP_USERNAME:?}`·`${DB_APP_PASSWORD:?}` 로 필수가 되어
   `root` 폴백이 사라졌다.
@@ -120,22 +121,22 @@ DB CREATE 권한으로 가능) 확인, 백업·복구 훈련 절차의 계정 �
   인스턴스가 기동하다 실패해 health 대기(180초)를 다 쓰고서야 멈췄다. Flyway 는 PostgreSQL 에서
   마이그레이션 하나를 트랜잭션으로 감싸므로 실패한 파일은 되돌려지고, 그 앞까지 적용된 파일은
   남는다(`[non-transactional]` 표시가 붙은 `CONCURRENTLY` 파일은 예외).
-- 이 변경이 바꾸는 서비스 정의는 app 두 인스턴스(롤링 교체)뿐이다. redis·postgres 재생성에 따른
-  로그아웃·진행률 유실은 #277 배포에서 생기는 영향이다.
+- 이 변경을 처음 배포할 때 postgres 가 재생성된다(`dbmigrate` 망이 추가되므로). 배포 1단계의
+  인프라 `up` 에서 일어나며, 그동안 구버전 백엔드의 DB 커넥션이 끊겼다가 Hikari 가 다시 붙는다.
+  데이터는 볼륨에 있어 유지된다. 그 밖에 정의가 바뀌는 것은 app 두 인스턴스(롤링 교체)뿐이다.
 - `cd.yml` 은 digest 5개를 요구한다. 이 변경 이전 CI 실행의 `ci_run_id` 로 되돌리는 롤백은
   `image-digest-ott-migrate` 가 없어 실패한다. 그 릴리스로는 revert 커밋 → CI → CD 로 간다.
 - `docker-compose.netlock.yml` 은 이제 prod.yml 없이 쓸 수 없다(`migrate` 에 이미지가 없다는
   오류). 배포 스크립트는 항상 둘을 함께 쓴다.
 
-### 열린 문제: ADR 0005 의 전제
+### ADR 0005 와의 관계
 
 0005 는 Kafka 무인증의 근거를 "data 망에 접근하는 주체는 백엔드뿐" 에 두고, "data 망에 백엔드
-외의 주체가 들어올 때" 를 재검토 조건으로 적었다. migrate 는 배포 중 수십 초 동안 data 망에
-붙는다. 이 컨테이너는 우리가 빌드한 이미지로 외부 입력 없이 SQL 만 실행하고, 이미 Kafka 보다
-강한 자격 증명(슈퍼유저)을 쥐고 있어 Kafka 접근이 침해 범위를 넓히지는 않는다고 본다. 그래도
-0005 의 문구상 조건에 해당하므로, (a) 그 판단을 담아 0005 를 대체하는 ADR 을 쓰거나 (b) migrate 를
-postgres 와만 공유하는 별도 internal 망에 두는 것 중 하나를 정해야 한다. 이 ADR 은 data 망을
-그대로 쓴다.
+외의 주체가 들어올 때" 를 재검토 조건으로 적었다. migrate 를 data 망에 두면 이 조건에 해당한다.
+그래서 migrate 는 postgres 와만 공유하는 internal 망 `dbmigrate` 에 두고 data 망에는 붙이지
+않는다. 0005 의 전제는 그대로 유지되고, migrate 에서 kafka·redis·rabbitmq 로는 닿지 않는다.
+0005 를 대체하는 ADR 을 쓰는 안은 고르지 않았다. 망 하나를 더하는 것보다 비용이 크고, 이후에
+data 망에 다른 주체가 들어올 때의 판단 근거를 흐린다.
 
 ## 재검토 조건
 
