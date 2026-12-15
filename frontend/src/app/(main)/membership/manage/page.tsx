@@ -9,12 +9,20 @@ import {
   resumeMembership,
   requestRefund,
   PaymentHistoryItem,
+  type UserMembership,
 } from "@/lib/api/membership";
 import CancelPlanChangeModal from "@/components/membership/CancelPlanChangeModal";
 import PaymentMethodChangeModal from "@/components/membership/PaymentMethodChangeModal";
 import CancelMembershipModal from "@/components/membership/CancelMembershipModal";
 import { useAuth } from "@/lib/AuthContext";
 import styles from "./manage.module.css";
+
+function hasStoppedMembership(membership: UserMembership) {
+  return (
+    !membership.autoRenew &&
+    (membership.status === "CANCELED" || membership.status === "EXPIRED")
+  );
+}
 
 export default function MembershipManagePage() {
   const {
@@ -40,6 +48,10 @@ export default function MembershipManagePage() {
   const [cancelIdempotencyKey, setCancelIdempotencyKey] = useState<
     string | null
   >(null);
+  const [pastDueCancellation, setPastDueCancellation] = useState<{
+    userId: string;
+    previousMembership: UserMembership;
+  } | null>(null);
   const [isResuming, setIsResuming] = useState(false);
   const [notice, setNotice] = useState<{
     type: "success" | "error";
@@ -139,18 +151,29 @@ export default function MembershipManagePage() {
 
   // 멤버십 해지 핸들러
   const handleCancelMembership = async () => {
-    if (!userMembership || isCancelling) return;
+    if (!user || !userMembership || isCancelling) return;
 
     setIsCancelling(true);
     try {
-      await cancelMembership(cancelIdempotencyKey ?? undefined);
+      const result = await cancelMembership(cancelIdempotencyKey ?? undefined);
+      const canceledPastDue =
+        userMembership.status === "PAST_DUE" && hasStoppedMembership(result);
+      setPastDueCancellation(
+        canceledPastDue
+          ? { userId: user.id, previousMembership: userMembership }
+          : null,
+      );
       await reloadUserMembership();
       setShowCancelMembershipModal(false);
-      setNotice({
-        type: "success",
-        title: "해지 완료",
-        message: "멤버십 해지에 성공했습니다.",
-      });
+      setNotice(
+        canceledPastDue
+          ? null
+          : {
+              type: "success",
+              title: "해지 완료",
+              message: "멤버십 해지에 성공했습니다.",
+            },
+      );
     } catch (error) {
       console.error("멤버십 해지 실패:", error);
       setNotice({
@@ -259,6 +282,20 @@ export default function MembershipManagePage() {
     }
   }, [userMembership]);
 
+  // 해지 응답 뒤 조회가 갱신되기 전에는 해지 직전에 본 객체가 남아 있을 수 있다.
+  const showPastDueCancellation =
+    pastDueCancellation !== null &&
+    pastDueCancellation.userId === user?.id &&
+    userMembership !== null &&
+    (userMembership === pastDueCancellation.previousMembership ||
+      hasStoppedMembership(userMembership));
+
+  useEffect(() => {
+    if (pastDueCancellation && !showPastDueCancellation) {
+      setPastDueCancellation(null);
+    }
+  }, [pastDueCancellation, showPastDueCancellation]);
+
   // 로딩 상태
   if (isLoading) {
     return (
@@ -312,7 +349,7 @@ export default function MembershipManagePage() {
   }
 
   // 환불 완료 상태 (환불 + 해지)
-  if (isRefundedAndCancelled) {
+  if (isRefundedAndCancelled && !showPastDueCancellation) {
     return (
       <div className={styles.manageContainer}>
         <div className={styles.mainContent}>
@@ -373,9 +410,8 @@ export default function MembershipManagePage() {
 
   // 멤버십이 해지된 경우 (autoRenew: false AND status가 CANCELED)
   if (
-    userMembership &&
-    !userMembership.autoRenew &&
-    userMembership.status === "CANCELED"
+    showPastDueCancellation ||
+    (!userMembership.autoRenew && userMembership.status === "CANCELED")
   ) {
     return (
       <div className={styles.manageContainer}>
@@ -412,37 +448,52 @@ export default function MembershipManagePage() {
           {/* 해지 완료 화면 */}
           <div className={styles.cancelledContainer}>
             <h2 className={styles.cancelledTitle}>
-              멤버십 정기결제가 해지되었습니다.
+              {showPastDueCancellation
+                ? "정기결제가 해지되었습니다."
+                : "멤버십 정기결제가 해지되었습니다."}
             </h2>
-            <p className={styles.cancelledDesc}>
-              만료 예정일까지 이용이 가능합니다.
-            </p>
+            {showPastDueCancellation ? (
+              <>
+                <p className={styles.cancelledDesc}>
+                  결제가 완료되지 않아 현재 멤버십 혜택을 이용할 수 없습니다.
+                </p>
+                <Link href="/membership" className={styles.subscribeButton}>
+                  새로 구독하기
+                </Link>
+              </>
+            ) : (
+              <>
+                <p className={styles.cancelledDesc}>
+                  만료 예정일까지 이용이 가능합니다.
+                </p>
 
-            <button
-              className={styles.restartButton}
-              onClick={handleResumeMembership}
-              disabled={isResuming}
-            >
-              {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
-            </button>
+                <button
+                  className={styles.restartButton}
+                  onClick={handleResumeMembership}
+                  disabled={isResuming}
+                >
+                  {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
+                </button>
 
-            <div className={styles.expirationInfo}>
-              <p className={styles.expirationText}>
-                멤버십 만료 예정일 :{" "}
-                {(() => {
-                  const endDate =
-                    userMembership.endAt || userMembership.nextBillingAt;
-                  if (endDate) {
-                    const d = new Date(endDate);
-                    const y = d.getFullYear();
-                    const m = String(d.getMonth() + 1).padStart(2, "0");
-                    const day = String(d.getDate()).padStart(2, "0");
-                    return `${y}.${m}.${day}`;
-                  }
-                  return "정보 없음";
-                })()}
-              </p>
-            </div>
+                <div className={styles.expirationInfo}>
+                  <p className={styles.expirationText}>
+                    멤버십 만료 예정일 :{" "}
+                    {(() => {
+                      const endDate =
+                        userMembership.endAt || userMembership.nextBillingAt;
+                      if (endDate) {
+                        const d = new Date(endDate);
+                        const y = d.getFullYear();
+                        const m = String(d.getMonth() + 1).padStart(2, "0");
+                        const day = String(d.getDate()).padStart(2, "0");
+                        return `${y}.${m}.${day}`;
+                      }
+                      return "정보 없음";
+                    })()}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -487,6 +538,17 @@ export default function MembershipManagePage() {
 
         {/* 현재 멤버십 정보 */}
         <div className={styles.currentMembershipCard}>
+          {userMembership.status === "PAST_DUE" && (
+            <div className={styles.cancellationNotice}>
+              <div className={styles.cancellationNoticeText}>
+                <p>
+                  결제가 실패해 멤버십 이용이 중지되었습니다. 등록된
+                  결제수단으로 결제를 다시 시도합니다. 해지하면 이후 결제
+                  재시도는 진행되지 않습니다.
+                </p>
+              </div>
+            </div>
+          )}
           {/* 해지 예약 알림 */}
           {isCancellationScheduled && (
             <div className={styles.cancellationNotice}>

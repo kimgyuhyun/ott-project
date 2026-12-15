@@ -15,7 +15,7 @@
         ORDER BY price_monthly_vat_included ASC, id ASC <!-- 1차 정렬: 가격 오름차순, 2차 정렬: id 오름차순(동일 가격 시 일관된 순서 보장) -->
     </select> <!-- SELECT 문 종료 -->
 
-    <!-- 내 멤버십 상태 단건 조회: 가장 최근 시작된 유효 구독 기준 -->
+    <!-- 내 멤버십 상태 단건 조회: 유효 구독과 만료일이 지난 PAST_DUE 포함 -->
     <select id="findMyMembership" resultType="com.ottproject.ottbackend.dto.UserMembershipDto">
         SELECT
             p.code AS planCode,
@@ -23,8 +23,9 @@
             s.end_at AS endAt,
             s.next_billing_at AS nextBillingAt,
             s.auto_renew AS autoRenew,
-            CASE 
-              WHEN s.cancel_at_period_end = TRUE AND s.end_at &lt;= #{now} THEN 'CANCELED' 
+            CASE
+              WHEN s.status = 'PAST_DUE' THEN 'PAST_DUE'
+              WHEN s.cancel_at_period_end = TRUE AND s.end_at &lt;= #{now} THEN 'CANCELED'
               ELSE s.status 
             END AS status,
             np.code AS nextPlanCode,
@@ -34,8 +35,8 @@
         LEFT JOIN plans np ON np.id = s.next_plan_id
         WHERE s.user_id = #{userId}
           AND s.start_at &lt;= #{now}
-          AND (s.end_at IS NULL OR s.end_at >= #{now})
-        ORDER BY s.start_at DESC
+          AND (s.status = 'PAST_DUE' OR s.end_at IS NULL OR s.end_at >= #{now})
+        ORDER BY CASE WHEN s.end_at &lt; #{now} THEN 1 ELSE 0 END, s.start_at DESC
         LIMIT 1
     </select>
 

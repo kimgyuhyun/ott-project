@@ -44,24 +44,24 @@ ADR 0004의 RabbitMQ 지연 큐와 ADR 0007의 정기결제 스윕 배치를 사
 
 ### 정상
 
-- [ ] [정상] `cancel` — should return 200 and persist immediate cancellation when a batch-created past-due subscription has expired
-- [ ] [정상] `cancel` — should return 200 and persist immediate cancellation when a webhook-created past-due subscription has time remaining
-- [ ] [정상] `cancel` — should stop renewal on every eligible row when active and past-due subscriptions coexist
-- [ ] [정상] `cancel` — should schedule period-end cancellation and send the existing notice when the subscription is active
-- [ ] [정상] `retryBilling` — should skip the payment gateway when a queued retry arrives for a canceled past-due subscription
-- [ ] [정상] `findSubscriptionsForBilling` — should omit the canceled subscription when its next billing date has passed
-- [ ] [정상] `cancel` — should send one past-due cancellation email with the specified copy when multiple past-due rows are canceled
-- [ ] [정상] `myMembership` — should return past due when a batch-created past-due subscription has expired
+- [x] [정상] `cancel` — should return 200 and persist immediate cancellation when a batch-created past-due subscription has expired
+- [x] [정상] `cancel` — should return 200 and persist immediate cancellation when a webhook-created past-due subscription has time remaining
+- [x] [정상] `cancel` — should stop renewal on every eligible row when active and past-due subscriptions coexist
+- [x] [정상] `cancel` — should schedule period-end cancellation and send the existing notice when the subscription is active
+- [x] [정상] `retryBilling` — should skip the payment gateway when a queued retry arrives for a canceled past-due subscription
+- [x] [정상] `findSubscriptionsForBilling` — should omit the canceled subscription when its next billing date has passed
+- [x] [정상] `cancel` — should send one past-due cancellation email with the specified copy when multiple past-due rows are canceled
+- [x] [정상] `myMembership` — should return past due when a batch-created past-due subscription has expired
 
 ### 경계
 
-- [ ] [경계] `cancel` — should wait and retain the committed active renewal when cancellation tries to read before charge finalization commits
-- [ ] [경계] `cancel` — should immediately cancel when the past-due subscription ends at the cancellation time
-- [ ] [경계] `findMyMembership` — should report past due before at and after the end time when a past-due row is present
+- [x] [경계] `cancel` — should wait and retain the committed active renewal when cancellation tries to read before charge finalization commits
+- [x] [경계] `cancel` — should immediately cancel when the past-due subscription ends at the cancellation time
+- [x] [경계] `findMyMembership` — should report past due before at and after the end time when a past-due row is present
 
 ### 예외
 
-- [ ] [예외] `cancel` — should return 400 when there is no eligible subscription
+- [x] [예외] `cancel` — should return 400 when there is no eligible subscription
 
 ## 기존 구현으로 이미 동작하는 시나리오
 
@@ -94,6 +94,8 @@ ADR 0004의 RabbitMQ 지연 큐와 ADR 0007의 정기결제 스윕 배치를 사
 ### 브라우저 확인
 
 배치가 만든 만료 구독과 웹훅이 만든 만료 전 구독으로 관리 화면을 연다. 각 사례에서 해지 전후를 캡처한다. 만료 전 케이스와 환불·관리자 해지의 구분 방식은 게이트 ③에서 승인받는다.
+
+`frontend/e2e/README.md`의 격리 스택을 사용한다. Compose 기본 이미지는 이전 코드이므로 현재 소스로 빌드한 이미지를 `APP_IMAGE`, `FRONT_IMAGE`로 지정한다. `frontend/e2e/seed-e2e-user.sql`로 격리 DB에 계정을 만들고 각 사례에 결제 재시도 중인 `PAST_DUE` 행 하나를 준비한다. 스윕과 경합하지 않도록 다음 청구일은 미래로 둔다. `http://127.0.0.1:8080/login`의 이메일 로그인으로 실제 세션을 만든 뒤 `/membership/manage`를 연다.
 
 | 시점 | 확인 내용 |
 | --- | --- |
@@ -130,3 +132,19 @@ ADR 0004의 RabbitMQ 지연 큐와 ADR 0007의 정기결제 스윕 배치를 사
 - `cancelWaitsForCommittedRenewal` — 결제 픽스처의 `createdAt`, `updatedAt`을 채워 필수 제약을 충족했다. 다시 실행하면 해지 요청이 락을 기다리지 않고 먼저 종료돼 실패한다.
 
 기존 재현 테스트가 담긴 `6306669` 이후의 추가·변경 시험 이름을 하네스로 대조했다. 시나리오 12개와 테스트 이름 12개가 일치했다.
+
+## Green 기록
+
+- 해지 경로는 구독 행을 기본 키 순서로 잠근 뒤 현재 상태를 판단한다. 상태 조회는 만료로 새로 조회 대상이 된 `PAST_DUE`보다 이전부터 조회되던 행을 우선한다.
+- 기존 해지 단위 테스트의 조회 스텁을 승인된 락 조회로 옮겼다. 기존 검증 단언은 유지했다. Green에서 테스트 파일 변경 없음은 `check-green-tests.mjs`로 확인했다.
+- 이슈 대상 클래스 3개에서 66건 통과했다. 락을 제거한 별도 실행에서는 경합 테스트 1건이 DB 행 잠금 대기를 관찰하지 못해 실패했다. 락을 복원한 후 실행한 `gradlew test`는 Testcontainers 포함 120개 클래스, 612건 통과, 실패·오류·스킵 0건이다.
+- PostgreSQL 15에 Flyway 마이그레이션 64개를 적용해 스레드 2개와 실제 커밋으로 경합을 검증했다. 착수 전 갱신 유실은 1회 중 1회(176ms)였다. 락 적용 뒤에는 1회 중 0회(259ms)였고, 최종 상태는 `ACTIVE`, `endAt=2027-01-15T16:46:47`, `autoRenew=false`, 결제 `SUCCEEDED`, 해지 응답 HTTP 200이었다.
+- 브라우저 확인은 프론트 승인 뒤에 수행한다. 커버리지 측정 명령은 설정되어 있지 않다.
+
+### 프론트 구현과 최종 검증
+
+- 게이트 ③ 승인에 따라 관리 페이지가 `PAST_DUE` 해지 시점의 사용자와 직전 상태를 추적한다. 같은 페이지의 해지 성공 응답이 `CANCELED` 또는 `EXPIRED`이면 전용 완료 화면을 표시한다. 새 조회에서 유효한 `ACTIVE`나 새로 시작한 구독이 나타나면 조회 결과를 따른다. 새로고침, 재방문, 다른 기기에는 결과 기록이 이어지지 않는다.
+- `npm run build`, TypeScript `--noEmit`, 관리 페이지 Prettier 검사 통과. `npm run lint`는 오류 0건, 경고 113건이다. 관리 페이지의 두 경고는 변경 전에도 있던 미사용 예외 변수와 `loadPaymentHistory` 효과 의존성이다.
+- `spotlessCheck` 통과. Spotless가 바꾼 테스트 파일은 공백 차이만 별도 커밋했다. 하네스의 이름 대조는 Java 포맷으로 줄바꿈된 `@DisplayName` 4개를 세지 못한다. 최종 JUnit XML을 승인된 시나리오 문장과 직접 대조해 12개가 모두 실행·통과했음을 확인했다.
+- 프론트 변경과 Java 포맷 적용 후 전체 백엔드 테스트를 다시 실행했다. Testcontainers를 포함해 120개 클래스의 612건 통과, 실패·오류·스킵 0건이다. 최종 경합 재실행은 갱신 유실 1회 중 0회(272ms), `ACTIVE`, `endAt=2027-01-15T16:59:11`, `autoRenew=false`, 결제 `SUCCEEDED`, 해지 응답 HTTP 200이다.
+- 브라우저 해지 전후 캡처는 확인 안 함.

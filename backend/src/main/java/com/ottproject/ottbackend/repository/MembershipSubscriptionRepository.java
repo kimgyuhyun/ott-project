@@ -68,10 +68,16 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
     List<MembershipSubscription> findAllByUserAndStatusIn(
             @Param("userId") Long userId, @Param("statuses") Collection<MembershipSubscriptionStatus> statuses);
 
-    default List<MembershipSubscription> findAllByUserAndStatusInForUpdate(
-            Long userId, Collection<MembershipSubscriptionStatus> statuses) {
-        throw new UnsupportedOperationException("not implemented");
-    }
+    // 해지는 청구 확정이 끝나면 확정된 상태로 진행한다. 호출자의 트랜잭션에서 대기 상한을 건다.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(
+            """
+            select s from MembershipSubscription s
+            where s.user.id = :userId and s.status in :statuses
+            order by s.id
+            """)
+    List<MembershipSubscription> findAllByUserAndStatusInForUpdate(
+            @Param("userId") Long userId, @Param("statuses") Collection<MembershipSubscriptionStatus> statuses);
 
     // 재청구 경로 동시 실행 직렬화용 비관적 쓰기 락 조회.
     // retryCount 가드는 커밋 후에만 유효해서, MQ 중복 배달 시 첫 처리 커밋 전에 두 번째가

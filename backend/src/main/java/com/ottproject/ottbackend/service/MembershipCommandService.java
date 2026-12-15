@@ -28,11 +28,11 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * 큰 흐름
  * - 구독 쓰기 흐름(신청/연장/해지)을 처리한다.
- * - 멱등키로 중복 요청을 방지하고, 말일 해지 정책을 적용한다.
+ * - 멱등키로 중복 요청을 방지하고, 현재 구독 상태에 맞는 해지 정책을 적용한다.
  *
  * 메서드 개요
  * - subscribe: 최근 구독 잔여기간 고려하여 시작점을 산정 후 활성 구독 생성/연장
- * - cancel: 자동갱신 off + 말일 해지 예약(멱등 지원)
+ * - cancel: ACTIVE 말일 해지 예약, PAST_DUE 즉시 해지(멱등 지원)
  * - cancelImmediatelyForWithdrawal: 탈퇴 시 즉시 해지(잔여기간 환불 없이 소멸)
  */
 @Service
@@ -125,7 +125,7 @@ public class MembershipCommandService {
 
     /**
      * 구독 해지
-     * - 말일 해지만 지원: 다음 결제만 중단, 만료일까지 혜택 유지
+     * - 유효한 ACTIVE는 말일 해지, PAST_DUE는 즉시 해지
      */
     public void cancel(Long userId, com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto req) {
         String idempotencyKey = (req != null && req.idempotencyKey != null && !req.idempotencyKey.isBlank())
@@ -153,17 +153,37 @@ public class MembershipCommandService {
             }
         }
 
-        LocalDateTime now = LocalDateTime.now(); // 기준 시각
-        MembershipSubscription sub = subscriptionRepository
-                .findActiveEffectiveByUser( // 유효 구독 단건
-                        userId, MembershipSubscriptionStatus.ACTIVE, now)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다.")); // 400
+        userRepository.limitLockWait("5s");
+        // 재청구가 연장한 행은 락을 얻은 뒤 판정해야 연장된 기간을 보존할 수 있다.
+        List<MembershipSubscription> subscriptions = subscriptionRepository.findAllByUserAndStatusInForUpdate(
+                userId, List.of(MembershipSubscriptionStatus.ACTIVE, MembershipSubscriptionStatus.PAST_DUE));
+        LocalDateTime now = LocalDateTime.now();
+        MembershipSubscription latestActive = null;
+        User pastDueUser = null;
+        for (MembershipSubscription subscription : subscriptions) {
+            if (subscription.getStatus() == MembershipSubscriptionStatus.PAST_DUE) {
+                subscription.applyImmediateCancellation(now);
+                pastDueUser = subscription.getUser();
+            } else if (subscription.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                    && !subscription.getStartAt().isAfter(now)
+                    && (subscription.getEndAt() == null
+                            || !subscription.getEndAt().isBefore(now))) {
+                subscription.scheduleCancellationAtPeriodEnd();
+                if (latestActive == null || subscription.getStartAt().isAfter(latestActive.getStartAt())) {
+                    latestActive = subscription;
+                }
+            }
+        }
 
-        // 자동갱신 중단 + 말일 해지 예약 (상태 ACTIVE 유지, 만료일까지 혜택 유지)
-        sub.scheduleCancellationAtPeriodEnd();
-
-        // 알림: 말일 해지 예약 안내 메일 발송
-        notificationService.sendCancelAtPeriodEnd(sub.getUser(), sub);
+        if (latestActive == null && pastDueUser == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다.");
+        }
+        if (latestActive != null) {
+            notificationService.sendCancelAtPeriodEnd(latestActive.getUser(), latestActive);
+        }
+        if (pastDueUser != null) {
+            notificationService.sendPastDueCancellation(pastDueUser);
+        }
     }
 
     /**
