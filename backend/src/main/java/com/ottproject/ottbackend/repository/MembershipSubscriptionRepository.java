@@ -68,6 +68,11 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
     List<MembershipSubscription> findAllByUserAndStatusIn(
             @Param("userId") Long userId, @Param("statuses") Collection<MembershipSubscriptionStatus> statuses);
 
+    default List<MembershipSubscription> findAllByUserAndStatusInForUpdate(
+            Long userId, Collection<MembershipSubscriptionStatus> statuses) {
+        throw new UnsupportedOperationException("not implemented");
+    }
+
     // 재청구 경로 동시 실행 직렬화용 비관적 쓰기 락 조회.
     // retryCount 가드는 커밋 후에만 유효해서, MQ 중복 배달 시 첫 처리 커밋 전에 두 번째가
     // 들어오면 둘 다 가드를 통과해 결제 API 가 두 번 호출된다.
