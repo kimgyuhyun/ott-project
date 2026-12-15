@@ -86,6 +86,17 @@ fail-closed라 로그인·회원가입까지 막힌다 — 프록시는 가용�
 
 - PostgreSQL은 용도별로 계정을 분리한다. 마이그레이션 계정과 런타임 계정의 권한이 다르며,
   런타임 계정은 스키마 변경 권한이 없다 (`security/postgres-least-privilege.sql`)
+- 분리가 의미를 가지려면 **마이그레이션 계정의 자격 증명이 앱에 없어야 한다.** 그래서 앱은 내장
+  Flyway 를 끄고(`SPRING_FLYWAY_ENABLED=false`) 런타임 계정(`ott_app`) 정보만 받는다. 마이그레이션은
+  배포 스크립트가 백엔드 교체 전에 띄우는 일회성 `migrate` 컨테이너가 한다. 이 컨테이너는 postgres 와만
+  공유하는 `dbmigrate` 망에 있어 data 망의 kafka·redis·rabbitmq 에는 닿지 않는다. 슈퍼유저 비밀번호는
+  `postgres` 와 그 컨테이너에만 있다(redis·frontend·postgres 의 `.env` 제거는 위 네트워크 절). `security/check-db-privileges.ps1` 이 배포마다 "postgres 외 실행 컨테이너의 환경변수에
+  슈퍼유저 비밀번호가 없다"와 "앱의 `SPRING_FLYWAY_ENABLED` 가 false" 를 확인한다
+  ([ADR 0013](adr/0013-migrate-outside-app.md))
+- 런타임 계정은 `flyway_schema_history` 를 읽기만 한다. 쓰기 권한은 migrate 컨테이너의
+  afterMigrate 콜백이 매 배포 끝에 회수한다(`migrate/callbacks/afterMigrate.sql`)
+- 남은 한계: 마이그레이션 계정이 아직 슈퍼유저(`root`)다. 스키마 소유를 전용 롤로 옮기는 일은
+  ADR 0013 의 "보류한 대안" 에 있다
 
 ### 브로커·캐시 인증은 심층방어의 두 번째 겹
 

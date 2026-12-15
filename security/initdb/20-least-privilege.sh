@@ -21,7 +21,8 @@ set -e
 : "${DB_APP_PASSWORD:=}"
 
 # 둘 중 하나라도 비면 계정을 만들지 않는다. 비밀번호 없는 로그인 계정이
-# 생기는 것보다 낫다. 이 경우 앱은 prod.yml 의 폴백대로 root 로 붙는다(기존 동작).
+# 생기는 것보다 낫다. 운영 조합에서는 앱(prod.yml)이 두 값을 필수로 받아, 값이 없으면
+# compose 단계에서 배포가 실패하므로 이 분기에 오지 않는다. 개발 스택처럼 값을 주지 않는 곳에서만 탄다.
 if [ -z "$DB_APP_USERNAME" ] || [ -z "$DB_APP_PASSWORD" ]; then
     echo "[least-privilege] DB_APP_USERNAME/DB_APP_PASSWORD 미설정 — 앱 계정 생성을 건너뜁니다."
     exit 0
@@ -42,6 +43,9 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
 
 	-- 3) 앞으로 root(=flyway)가 만들 객체에 자동으로 DML 부여.
 	--    신규 객체는 root 소유이므로 FOR ROLE root 로 걸어야 먹는다.
+	--    flyway_schema_history 도 이 기본 권한을 받는다. 그 쓰기 권한 회수는 여기서 못 한다 —
+	--    테이블이 첫 마이그레이션 때 생기고, 기본 권한은 특정 테이블을 뺄 수 없다.
+	--    migrate 컨테이너의 afterMigrate 콜백(migrate/callbacks/afterMigrate.sql)이 맡는다.
 	ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public
 	    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"role";
 	ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public

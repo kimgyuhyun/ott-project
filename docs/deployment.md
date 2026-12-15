@@ -17,6 +17,11 @@
 
 ### 실행 명령 (중요)
 - **운영 배포(통상)**: `.\deploy-rolling.ps1` — 백엔드 2인스턴스를 순차 교체한다. CD(`cd.yml`)도 이 스크립트를 실행한다. 아래 "무중단 배포" 참고
+- **DB 마이그레이션**: 앱이 기동하면서 하지 않는다(`SPRING_FLYWAY_ENABLED=false`). 두 배포 스크립트가 백엔드를 건드리기 전에
+  일회성 `migrate` 컨테이너(Flyway CLI, `migrate/Dockerfile`)를 `docker compose <파일 세트> --profile migrate run --rm migrate` 로 한 번 실행한다.
+  실패하면 배포가 그 자리에서 멈추고 기존 백엔드가 계속 서비스한다. 수동 배포에는 로컬 `ott-migrate:clean` 이미지가 있어야 한다
+  (`docker build -f migrate/Dockerfile -t ott-migrate:clean .`, CD 가 배포할 때마다 이 태그를 배포한 이미지로 맞춘다).
+  이유는 [ADR 0013](adr/0013-migrate-outside-app.md)
 - **단일 인스턴스 배포**: `.\deploy.ps1` — 아래 4개 파일을 고정으로 묶어 egress 차단과 모니터링까지 적용.
   `ott-app-2` 가 떠 있으면 실행을 거부하므로, 의도적으로 단일 인스턴스로 되돌릴 때만 `docker rm -f ott-app-2` 후 실행
   - `docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.netlock.yml -f docker-compose.monitoring.yml up -d`
@@ -28,6 +33,9 @@
 
 ### 무중단 배포
 - **스크립트**: `.\deploy-rolling.ps1` — 백엔드 2인스턴스(`docker-compose.ha.yml`)를 **순차 교체**한다
+- **순서**: ① 백엔드 외 서비스 `up`(postgres 포함) → ② `migrate` 일회성 컨테이너로 마이그레이션 → ③ `ott-app` drain·교체·health →
+  ④ `ott-app-2` drain·교체·health → ⑤ 보안 불변식·nginx/Prometheus reload·스모크. ②가 실패하면 ③ 전에 멈춘다.
+  ②와 ③ 사이에는 새 스키마 위에서 구버전 백엔드가 돌므로 마이그레이션은 하위 호환이어야 한다(expand/contract)
 - **인스턴스를 2개로 늘리는 것만으로는 무중단이 되지 않는다.** 두 인스턴스를 동시에 재생성하면
   교체 구간이 그대로 노출된다 (실측: 동시 재기동 시 197요청 중 164건 502)
 - 순차 교체 + nginx `proxy_next_upstream` 을 함께 적용해야 성립한다 (실측: 374요청 0건 실패)
@@ -42,8 +50,8 @@
 | 파일 | 용도 | 배포 시 사용 |
 |---|---|---|
 | `docker-compose.yml` | 기본 서비스 정의 | O |
-| `docker-compose.prod.yml` | 운영 오버레이 | O |
-| `docker-compose.netlock.yml` | egress 차단·망분리 + 클린 이미지 고정 | O |
+| `docker-compose.prod.yml` | 운영 오버레이. 일회성 `migrate` 서비스(`profiles: [migrate]`)도 여기 있다 — 평소 `up` 에는 안 뜨고 배포 스크립트가 `--profile migrate run --rm` 으로만 실행한다 | O |
+| `docker-compose.netlock.yml` | egress 차단·망분리 + 클린 이미지 고정. `migrate` 를 postgres 와만 공유하는 `dbmigrate` 망에 붙인다(prod.yml 없이는 쓸 수 없다) | O |
 | `docker-compose.monitoring.yml` | Prometheus/Grafana/Loki | O |
 | `docker-compose.dev.yml` | 개발용 오버레이 (구 override.yml, 자동병합 방지 위해 개명) | X |
 | `docker-compose.ha.yml` | 백엔드 2인스턴스 오버레이 (무중단 배포용). prod+netlock 뒤에 붙여 쓴다 | 필요 시 |
@@ -63,7 +71,8 @@
   (구 Docker Hub `para98` 는 침해 이력으로 폐기)
 
 #### 이미지 잡의 스텝 순서
-이미지 4개(backend · frontend · 프록시 2개)를 모두 같은 순서로 다룬다.
+이미지 5개(backend · frontend · 프록시 2개 · migrate)를 모두 같은 순서로 다룬다. migrate 는 Flyway CLI 에
+이 커밋의 마이그레이션을 담은 이미지라, CD 가 다른 이미지와 같은 커밋에서 나왔는지 함께 확인한다.
 
 ```
 빌드 → Trivy 스캔 → push(:<commit-sha>) → 레지스트리 digest 캡처 → 아티팩트 업로드
@@ -97,7 +106,7 @@ CI 는 push 직후 각 이미지의 레지스트리 digest 를 캡처해 `image-
 | 빌드 도구 무결성 | Gradle wrapper JAR 교체(공급망) | 배포 해시와 일치 |
 | 테스트 실행 건수 | "빌드 성공"이 테스트 실행을 보장하지 않는 문제 | 결과 XML 의 실행 건수가 하한 이상 + Testcontainers 필수 클래스가 전부 실행됨 |
 | 정적 분석 (SpotBugs) | 보안 결함, 그리고 나머지 지적의 증가 | 보안 범주 0건 + 총 지적이 베이스라인 이하 |
-| 이미지 취약점 (Trivy) | 수정 가능한 CRITICAL | 이미지 4개(backend·frontend·프록시 2개) 각각 무탐지. push **앞**에서 돌아 불량 이미지는 GHCR 에 올라가지 않는다 |
+| 이미지 취약점 (Trivy) | 수정 가능한 CRITICAL | 이미지 5개(backend·frontend·프록시 2개·migrate) 각각 무탐지. push **앞**에서 돌아 불량 이미지는 GHCR 에 올라가지 않는다 |
 | 액션 고정 | 서드파티 액션의 태그 이동 | 모든 `uses:` 가 커밋 SHA |
 
 - 판정 스크립트는 `.github/scripts/` (`check-test-count.sh`, `check-spotbugs-security.sh`).

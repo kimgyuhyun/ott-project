@@ -32,14 +32,16 @@ services:
       # 프로덕션 데이터베이스 연결 정보 (실제 환경에 맞게 수정 필요)
       SPRING_DATASOURCE_URL: jdbc:postgresql://ott-postgres:5432/ott_project_db
       # [SECURITY 2026-07-18] 앱 런타임 커넥션은 최소권한 계정(ott_app)으로 낮춘다.
-      # DB_APP_USERNAME/DB_APP_PASSWORD 미설정 시 root+DB_PASSWORD 로 폴백(현재 동작 유지).
-      SPRING_DATASOURCE_USERNAME: ${DB_APP_USERNAME:-root}
-      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:-${DB_PASSWORD}}
-      # flyway 마이그레이션(DDL)은 계속 권한 계정 root 로 실행한다. ott_app 에는 DDL 권한을
-      # 주지 않으므로, url 을 명시해 flyway 가 런타임과 분리된 별도 datasource(root)로 붙게 강제한다.
-      SPRING_FLYWAY_URL: jdbc:postgresql://ott-postgres:5432/ott_project_db
-      SPRING_FLYWAY_USER: root
-      SPRING_FLYWAY_PASSWORD: ${DB_PASSWORD}
+      # 값이 없으면 기동이 실패한다. 예전에는 root+DB_PASSWORD 로 조용히 폴백했다.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USERNAME:?DB_APP_USERNAME required}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?DB_APP_PASSWORD required}
+      # 마이그레이션은 앱 밖의 일회성 migrate 서비스(아래)가 한다. 앱에는 root 자격 증명을
+      # 두지 않는다 — 앱의 원격 코드 실행 하나로 슈퍼유저가 넘어가지 않게(docs/adr/0013).
+      SPRING_FLYWAY_ENABLED: "false"
+      # env_file(.env)의 root 비밀번호를 빈 값으로 덮는다. application-prod.yml 의
+      # spring.datasource.password: ${DB_PASSWORD} 는 위 SPRING_DATASOURCE_PASSWORD 가
+      # 우선해서 쓰이지 않는다(환경변수가 설정 파일보다 우선).
+      DB_PASSWORD: ""
       # JPA 설정 (프로덕션용)
       SPRING_JPA_HIBERNATE_DDL_AUTO: validate
       # Redis 설정
@@ -154,6 +156,44 @@ services:
     # 30s 근거: 청구 경로 최악 = paymentRestTemplate(연결 3s + 읽기 10s) × 토큰·청구 2회 = 26s.
     # ha.yml 의 app2 는 extends 로 이 값을 상속한다.
     stop_grace_period: 35s
+
+  # [SECURITY 2026-12-15] 일회성 마이그레이션 컨테이너(Flyway CLI). docs/adr/0013.
+  # deploy-rolling.ps1·deploy.ps1 이 postgres 를 올린 뒤, 백엔드를 교체하기 전에
+  #   docker compose <파일 세트> --profile migrate run --rm migrate
+  # 로 한 번 실행한다. 종료 코드가 0 이 아니면 배포가 멈추고 기존 백엔드가 계속 서비스한다.
+  # profiles 때문에 평소 `up` 에는 포함되지 않는다.
+  #
+  # root 자격 증명을 가진 유일한 서비스다. 그래서 env_file 을 두지 않고(.env 전체가 아니라
+  # 필요한 값만) environment 로 받는다. 망은 netlock.yml 이 data 하나로 고정한다(internal,
+  # 아웃바운드 없음). Flyway 설정(위치·baseline·out-of-order·잠금)은 이미지(migrate/Dockerfile)에 있다.
+  migrate:
+    image: ${MIGRATE_IMAGE:-ott-migrate:clean}  # CD가 MIGRATE_IMAGE=ghcr digest 로 덮어씀. 수동 배포 기본값=로컬 클린 이미지
+    pull_policy: ${MIGRATE_PULL_POLICY:-never}
+    profiles: [migrate]
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    environment:
+      FLYWAY_URL: jdbc:postgresql://ott-postgres:5432/ott_project_db
+      FLYWAY_USER: root
+      FLYWAY_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD required}
+      # migrate/callbacks/afterMigrate.sql 이 이 계정의 flyway_schema_history 쓰기 권한을 회수한다.
+      FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USERNAME:?DB_APP_USERNAME required}
+    # 비root 는 이미지의 USER 10001 로 적용된다.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      # JVM 의 hsperfdata 만 쓴다. 실행 권한은 필요 없다.
+      - /tmp:noexec,nosuid,nodev,size=32m,mode=1777
+    # 배포 중 수십 초만 떠 있다가 지워지므로 파일 상단의 상주 합계(13.5g)에는 넣지 않았다.
+    mem_limit: 512m
+    cpus: 1.0
 
   frontend: # Next.js 프론트엔드 서비스
     image: ${FRONT_IMAGE:-ott-frontend:clean}  # CD가 FRONT_IMAGE=ghcr digest 로 덮어씀. 수동 배포 기본값=로컬 클린 이미지

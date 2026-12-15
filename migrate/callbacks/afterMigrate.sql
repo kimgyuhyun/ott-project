@@ -1,0 +1,14 @@
+-- 마이그레이션이 끝날 때마다 실행되는 Flyway 콜백(migrate 이미지 전용, 앱 classpath 밖).
+--
+-- 런타임 계정이 마이그레이션 이력을 고치지 못하게 한다. security/initdb/20-least-privilege.sh
+-- 의 ALTER DEFAULT PRIVILEGES 가 root 가 만드는 모든 테이블에 SELECT/INSERT/UPDATE/DELETE 를
+-- 붙이는데, flyway_schema_history 도 그 대상이다. 이력 행을 지우거나 바꿀 수 있으면 다음
+-- 배포의 Flyway 가 이미 적용된 마이그레이션을 다시 돌리거나 건너뛰게 만들 수 있다.
+--
+-- initdb 단계에서는 할 수 없다: 이 테이블은 첫 마이그레이션이 만들기 때문에 initdb 가 돌
+-- 때는 아직 없고, 기본 권한은 특정 테이블을 뺄 수 없다. 그래서 테이블을 만드는 주체인
+-- 이 컨테이너가 매 실행 끝에 회수한다. 이미 회수된 상태에서 다시 실행해도 아무것도 바뀌지
+-- 않는다.
+--
+-- ${app_role} 은 compose 의 FLYWAY_PLACEHOLDERS_APP_ROLE(= DB_APP_USERNAME) 이다.
+REVOKE INSERT, UPDATE, DELETE ON TABLE flyway_schema_history FROM "${app_role}";
