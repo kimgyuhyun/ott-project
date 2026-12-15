@@ -153,9 +153,25 @@ foreach ($t in @(@('loki', 3100), @('prometheus', 9090))) {
 Write-Host '=== VERIFY frontend holds no backend secrets (expected: none) ==='
 $frontEnvNames = @(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ott-frontend | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
 if ($LASTEXITCODE -ne 0 -or $frontEnvNames -notcontains 'NEXT_PUBLIC_FRONTEND_ORIGIN') { throw 'frontend env check could not read ott-frontend environment - not treating it as clean' }
-$leaked = @($frontEnvNames | Where-Object { $_ -notlike 'NEXT_PUBLIC_*' -and $_ -match 'PASSWORD|SECRET|TOKEN|_KEY$' })
+$leaked = @($frontEnvNames | Where-Object { $_ -notlike 'NEXT_PUBLIC_*' -and $_ -match 'PASS|SECRET|TOKEN|_KEY$' })
 if ($leaked.Count -gt 0) { throw "SECURITY INVARIANT FAILED: frontend environment holds backend secrets: $($leaked -join ', ')" }
 Write-Host "frontend secrets in env: none ($($frontEnvNames.Count) vars checked)"
+
+# [SECURITY 2026-12-15] postgres/redis must hold only their own secrets. Both used to load the
+# whole .env via env_file, so each also carried the payment/OAuth/mail secrets.
+# postgres needs POSTGRES_PASSWORD and DB_APP_PASSWORD (initdb creates the app role from it);
+# redis gets its password through `command` (--requirepass), not the environment.
+# Names only - values are never printed. The control name proves we read the right container.
+Write-Host '=== VERIFY postgres/redis hold only their own secrets (expected: none extra) ==='
+foreach ($t in @(
+        @{ Name = 'ott-postgres'; Control = 'POSTGRES_PASSWORD'; Allowed = @('POSTGRES_PASSWORD', 'DB_APP_PASSWORD') },
+        @{ Name = 'ott-redis';    Control = 'REDIS_VERSION';     Allowed = @() })) {
+    $names = @(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $t.Name | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
+    if ($LASTEXITCODE -ne 0 -or $names -notcontains $t.Control) { throw "env check could not read $($t.Name) environment - not treating it as clean" }
+    $extra = @($names | Where-Object { $_ -match 'PASS|SECRET|TOKEN|_KEY$' -and $t.Allowed -notcontains $_ })
+    if ($extra.Count -gt 0) { throw "SECURITY INVARIANT FAILED: $($t.Name) environment holds secrets it does not use: $($extra -join ', ')" }
+    Write-Host "$($t.Name) secrets in env: only its own ($($names.Count) vars checked)"
+}
 
 # [SECURITY 2026-08-07] Backend outbound is now proxy-only with a destination allow-list.
 # The old check here asserted the OPPOSITE (that the backend could resolve external hosts

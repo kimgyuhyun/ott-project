@@ -182,8 +182,8 @@ services:
     cpus: 1.5
 
   redis: # Redis 캐시 서비스
-    env_file:
-      - .env  # REDIS_PASSWORD 주입
+    # env_file 을 두지 않는다. 비밀번호는 아래 command 의 ${REDIS_PASSWORD} 를 compose 가
+    # 기동 전에 프로젝트 .env 에서 채운다 — 컨테이너 환경변수로는 쓰지 않는다.
     # [SECURITY 2026-07-18] requirepass 인증. base 의 command 는 배열이라 오버라이드가
     # 통째로 대체하므로 기존 --save ""/--appendonly no 플래그를 함께 유지한다.
     # [SECURITY 2026-09-04] ${REDIS_PASSWORD:?} 로 필수화. 이전 :- 폴백은 .env 가 없거나 값이
