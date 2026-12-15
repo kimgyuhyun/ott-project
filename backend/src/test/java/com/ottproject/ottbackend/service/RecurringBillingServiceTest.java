@@ -226,6 +226,19 @@ class RecurringBillingServiceTest {
     }
 
     @Test
+    @DisplayName("should skip the payment gateway when a queued retry arrives for a canceled past-due subscription")
+    void canceledPastDueSubscriptionIsSkipped() {
+        sub.applyImmediateCancellation(LocalDateTime.now());
+        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.CANCELED);
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
+
+        service.retryBilling(SUB_ID, 1);
+
+        verify(subscriptionRepository).findByIdForUpdate(SUB_ID);
+        verifyNoInteractions(paymentMethodRepository, paymentGateway, attemptRecorder);
+    }
+
+    @Test
     @DisplayName("스테일 메시지(attempt ≠ retryCount)는 건너뛴다 - 중복 청구 방지")
     void staleRetryMessageIsSkipped() {
         sub.recordDeclinedCharge(LocalDateTime.now(), "CARD_DECLINED", "2차 실패"); // 스윕이 먼저 재시도해서 카운트가 이미 올라감(=2)

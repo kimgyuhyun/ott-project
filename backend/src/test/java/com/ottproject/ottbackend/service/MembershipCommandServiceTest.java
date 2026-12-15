@@ -95,7 +95,7 @@ class MembershipCommandServiceTest {
     // ===== 해지 =====
 
     @Test
-    @DisplayName("해지 - 자동갱신만 끊고 말일 해지 예약, 만료일까지 혜택 유지(ACTIVE)")
+    @DisplayName("should schedule period-end cancellation and send the existing notice when the subscription is active")
     void cancelSchedulesAtPeriodEndAndKeepsBenefits() {
         given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
@@ -149,7 +149,7 @@ class MembershipCommandServiceTest {
     }
 
     @Test
-    @DisplayName("유효한 구독이 없으면 해지할 수 없다 - 400")
+    @DisplayName("should return 400 when there is no eligible subscription")
     void cancelWithoutSubscriptionIsRejected() {
         given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.empty());

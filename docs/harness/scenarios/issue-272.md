@@ -109,3 +109,24 @@ ADR 0004의 RabbitMQ 지연 큐와 ADR 0007의 정기결제 스윕 배치를 사
 | 이미 사용한 멱등 키가 다시 전달된다 | 이미 막힘 | `MembershipCommandService.java:135–154`의 기존 재요청 확인과 키 선삽입을 보존한다. |
 | 해지에 앞서 이미 PG 호출이 시작됐다 | 범위 밖 | 결제 성공 시 `RecurringBillingService.java:421–432`가 이용 기간을 연장한다. 같은 클래스의 성공 전이는 자동갱신을 다시 켜지 않는다. |
 | 만료된 `ACTIVE`가 스윕에 남아 있다 | 범위 밖 | `MembershipSubscriptionQueryMapper.xml:62–70`은 만료일을 거르지 않는다. 승인된 해지 대상은 유효한 `ACTIVE`와 전체 `PAST_DUE`다. |
+
+## Red 기록
+
+승인된 백엔드 테스트 클래스 3개에서 66건을 실행했다. 11건 실패, 55건 통과, 스킵 0건이다. 기존 재현 2건과 신규 HTTP 해지 2건은 400, 혼합 행 해지는 남은 `PAST_DUE`, 상태 조회는 `EXPIRED` 또는 조회 결과 없음, 경합은 해지가 DB 락을 기다리지 않아 실패했다. 즉시 해지 시각·메일·실제 해지 행에 이르는 나머지 케이스도 기존 400에서 실패했다.
+
+### 기존 구현으로 통과
+
+- `cancelSchedulesAtPeriodEndAndKeepsBenefits` — `MembershipCommandService.java:157–166`
+- `pastDueCanceledByUserIsSkipped`, `canceledPastDueSubscriptionIsSkipped` — `RecurringBillingService.java:217–226`
+- `sweepSkipsPastDueWithAutoRenewOff` — `MembershipSubscriptionQueryMapper.xml:62–70`
+- `cancelWithoutSubscriptionIsRejected` — `MembershipCommandService.java:157–161`
+
+### 선언했지만 실패 (일반 Red로 처리)
+
+없음
+
+### Red에서 고친 테스트
+
+- `cancelWaitsForCommittedRenewal` — 결제 픽스처의 `createdAt`, `updatedAt`을 채워 필수 제약을 충족했다. 다시 실행하면 해지 요청이 락을 기다리지 않고 먼저 종료돼 실패한다.
+
+기존 재현 테스트가 담긴 `6306669` 이후의 추가·변경 시험 이름을 하네스로 대조했다. 시나리오 12개와 테스트 이름 12개가 일치했다.
