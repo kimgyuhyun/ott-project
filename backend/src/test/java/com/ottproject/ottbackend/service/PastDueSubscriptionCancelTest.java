@@ -369,6 +369,21 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
+    @DisplayName("should select an expired past-due subscription ahead of a refunded subscription")
+    void myMembershipPrefersPastDueOverRefundedSubscription() {
+        LocalDateTime now = LocalDateTime.now();
+        savePastDueFromBatch(now);
+        MembershipSubscription refunded =
+                MembershipSubscription.createSubscription(user, plan, now.minusDays(5), now.plusDays(25));
+        refunded.applyImmediateCancellation(now.minusSeconds(1));
+        subscriptionRepository.save(refunded);
+
+        var membership = membershipQueryMapper.findMyMembership(user.getId(), now);
+
+        assertThat(membership.status).isEqualTo(MembershipSubscriptionStatus.PAST_DUE);
+    }
+
+    @Test
     @DisplayName("should immediately cancel when the past-due subscription ends at the cancellation time")
     void cancelPastDueAtEndTime() {
         LocalDateTime end = LocalDateTime.of(2026, 12, 15, 12, 0);
