@@ -388,8 +388,7 @@ class PastDueSubscriptionCancelTest {
     void myMembershipPrefersPastDueAtScheduledCancellationTime() {
         LocalDateTime end = LocalDateTime.of(2026, 12, 15, 12, 0);
         savePastDueFromBatch(end);
-        MembershipSubscription ending =
-                MembershipSubscription.createSubscription(user, plan, end.minusDays(5), end);
+        MembershipSubscription ending = MembershipSubscription.createSubscription(user, plan, end.minusDays(5), end);
         ending.scheduleCancellationAtPeriodEnd();
         subscriptionRepository.save(ending);
 
