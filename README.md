@@ -109,20 +109,27 @@
         Browser ──HTTPS──►  80/443  (유일한 공개 포트)
                                ▼
    ╔═══════════════════════════════════════════════════════════╗
-   ║  nginx (edge)                          [default · egress]  ║
+   ║  nginx (edge)                [default · egress · web-api]  ║
    ╚══════╤════════════════════════════════════╤═══════════════╝
           │ /*                                 │ /api/* · /login/oauth2/*
-          ▼                                    ▼  (upstream 로드밸런싱)
+          ▼ default 망                         ▼  web-api 망 (upstream 로드밸런싱)
   ┌─────────────────────┐        ┌──────────────────────────────────┐
   │ frontend (:3000)    │        │ app ×2 :  ott-app · ott-app-2     │
   │ Next.js   [default] │        │ Spring Boot (:8090)               │
-  │ 인터넷·DB 도달 불가  │        │ [default · data · proxy · obs]    │
+  │ 인터넷·DB 도달 불가  │        │ [web-api · data · proxy · obs]    │
   └─────────────────────┘        └───┬──────┬──────┬──────┬──────────┘
                                      ▼      ▼      ▼      ▼   ← data 망 (app만 접근)
                               ┌──────────┐┌───────┐┌──────┐┌──────────┐
                               │PostgreSQL││Redis 7││Kafka ││RabbitMQ  │
                               │  [data]  ││[data] ││[data]││ [data]   │
                               └──────────┘└───────┘└──────┘└──────────┘
+                                   ▲ dbmigrate 망 (postgres 와만 공유)
+                                migrate   일회성 DB 마이그레이션 컨테이너, 배포 때 백엔드 교체 전에 실행
+
+  ── 웹 계층: 내부망 두 개, 양쪽에 붙은 건 nginx 하나 ─────────────────
+     [default 망]  frontend ◄──── nginx ────► app ×2  [web-api 망]
+     frontend ──✕──► app :8090          같은 망이 없어 직접 연결 불가
+     frontend ──► nginx :8081 ──► app   홈 화면 SSR (목록 조회 GET 3종만)
 
   ── 아웃바운드 (백엔드는 인터넷에 직접 닿지 못한다) ───────────────────
      app ×2 ──(proxy 망)──┬──► squid [proxy·egress]   기본 거부 + 목적지 허용목록(10개)
