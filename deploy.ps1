@@ -90,6 +90,18 @@ $leaked = @($frontEnvNames | Where-Object { $_ -notlike 'NEXT_PUBLIC_*' -and $_ 
 if ($leaked.Count -gt 0) { throw "SECURITY INVARIANT FAILED: frontend environment holds backend secrets: $($leaked -join ', ')" }
 Write-Host "frontend secrets in env: none ($($frontEnvNames.Count) vars checked)"
 
+# [SECURITY 2026-12-15] The home page renders on the server and reads its lists through nginx's
+# internal port 8081 (frontend is not on the backend network 'web-api'). If this path breaks, the
+# home page renders empty lists with no error anywhere, so check it with a real request.
+# The second request proves 8081 serves only the SSR allow-list (actuator must be 404 there).
+Write-Host '=== VERIFY frontend SSR path via ott-nginx:8081 (expected: HTTP200, actuator HTTP404) ==='
+$fetchProbe = "fetch(process.argv[1]).then(r=>console.log('HTTP'+r.status)).catch(e=>console.log('ERR '+e.message))"
+$ssr = "$(docker exec ott-frontend node -e $fetchProbe 'http://ott-nginx:8081/api/anime/recommended?size=1')".Trim()
+if ($ssr -ne 'HTTP200') { throw "SSR PATH FAILED: frontend -> ott-nginx:8081/api/anime/recommended returned '$ssr' (expected HTTP200). The home page would render empty lists." }
+$ssrDeny = "$(docker exec ott-frontend node -e $fetchProbe 'http://ott-nginx:8081/actuator/prometheus')".Trim()
+if ($ssrDeny -ne 'HTTP404') { throw "SECURITY INVARIANT FAILED: ott-nginx:8081 serves a path outside the SSR allow-list (/actuator/prometheus -> '$ssrDeny', expected HTTP404)" }
+Write-Host "frontend -> ott-nginx:8081 (SSR path): $ssr, actuator: $ssrDeny"
+
 # [SECURITY 2026-12-15] postgres/redis must hold only their own secrets. Both used to load the
 # whole .env via env_file, so each also carried the payment/OAuth/mail secrets.
 # postgres needs POSTGRES_PASSWORD and DB_APP_PASSWORD (initdb creates the app role from it);
