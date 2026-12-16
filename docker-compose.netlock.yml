@@ -39,8 +39,10 @@ services:
     #   - CD(ghcr): APP_IMAGE=ghcr.io/<owner>/ott-backend@sha256:... (digest 고정), APP_PULL_POLICY=missing
     image: ${APP_IMAGE:-ott-backend:clean}
     pull_policy: ${APP_PULL_POLICY:-never}
-    networks:
-      - default                         # 웹 계층: frontend/nginx와 통신
+    # [SECURITY 2026-12-15] !override: base(docker-compose.yml)의 app 망 목록(default 포함)과 합치지 않고
+    # 이 목록으로 대체한다. 합치면 default 가 남아 frontend 가 8090 에 직접 닿는다(렌더링으로 확인).
+    # nginx 와는 web-api 로만 통신한다. dev 조합은 이 파일을 쓰지 않으므로 base 를 그대로 둔다.
+    networks: !override
       - data                            # 데이터 계층: postgres/redis/kafka/rabbitmq (app 전용)
       - proxy                           # [SECURITY 2026-08-07] egress 제거 — 아웃바운드는 프록시 경유만
       - obs                             # [SECURITY 2026-11-20] loki 로그 push·prometheus 스크레이프 경로

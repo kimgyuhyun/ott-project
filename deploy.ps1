@@ -102,6 +102,18 @@ $ssrDeny = "$(docker exec ott-frontend node -e $fetchProbe 'http://ott-nginx:808
 if ($ssrDeny -ne 'HTTP404') { throw "SECURITY INVARIANT FAILED: ott-nginx:8081 serves a path outside the SSR allow-list (/actuator/prometheus -> '$ssrDeny', expected HTTP404)" }
 Write-Host "frontend -> ott-nginx:8081 (SSR path): $ssr, actuator: $ssrDeny"
 
+# [SECURITY 2026-12-15] frontend must NOT reach the backends directly - they left 'default' for
+# 'web-api' (only nginx is on both). Directly, a compromised frontend skipped nginx's rate limits,
+# could forge the client IP the backend records (it trusts X-Forwarded-For), and read
+# /actuator/prometheus and /actuator/metrics. The SSR check above is the positive control:
+# it proves this frontend can run node and reach nginx, so BLOCKED here is not a broken probe.
+Write-Host '=== VERIFY frontend cannot reach the backends directly (expected: BLOCKED) ==='
+foreach ($name in @('ott-app')) {
+    $direct = docker exec ott-frontend node -e "const s=require('net').connect({host:'$name',port:8090,timeout:3500});s.on('connect',()=>{console.log('REACHABLE');process.exit()});s.on('timeout',()=>{console.log('BLOCKED');process.exit()});s.on('error',()=>{console.log('BLOCKED');process.exit()})"
+    if ("$direct" -match 'REACHABLE') { throw "SECURITY INVARIANT FAILED: frontend can reach ${name}:8090 directly (web tier not split)" }
+    Write-Host "frontend -> ${name}:8090: $direct"
+}
+
 # [SECURITY 2026-12-15] postgres/redis must hold only their own secrets. Both used to load the
 # whole .env via env_file, so each also carried the payment/OAuth/mail secrets.
 # postgres needs POSTGRES_PASSWORD and DB_APP_PASSWORD (initdb creates the app role from it);
