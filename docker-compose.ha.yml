@@ -60,7 +60,6 @@ services:
       # netlock 의 app 과 반드시 동일해야 한다. 여기는 extends 로 상속되지 않는 부분이라,
       # 빼먹으면 app2 만 조용히 옛 배선(직접 아웃바운드)으로 남는다.
       # [SECURITY 2026-08-07] egress → proxy. 아웃바운드는 프록시 경유만.
-      - default
       - data
       - proxy
       - obs                             # [SECURITY 2026-11-20] loki push·prometheus 스크레이프 (netlock 헤더 참고)
