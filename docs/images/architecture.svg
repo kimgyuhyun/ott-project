@@ -27,22 +27,32 @@
   <rect class="box" x="184" y="152" width="140" height="64" rx="8"/>
   <text class="main" x="254" y="180">nginx</text>
   <text class="sub" x="254" y="202">로드밸런싱</text>
+  <text class="label" x="254" y="140" text-anchor="middle">두 망에 모두 붙은 유일한 지점</text>
 
   <rect class="box" x="386" y="120" width="190" height="112" rx="8"/>
   <rect class="box hl" x="378" y="128" width="190" height="112" rx="8"/>
   <text class="main" x="473" y="170">Spring Boot ×2</text>
   <text class="sub" x="473" y="196">ShedLock 분산락</text>
   <text class="sub" x="473" y="216">순차 교체 무중단 배포</text>
+  <text class="label" x="473" y="110" text-anchor="middle">web-api 망 (nginx·app만)</text>
 
   <rect class="box" x="184" y="290" width="140" height="64" rx="8"/>
   <text class="main" x="254" y="318">Next.js</text>
   <text class="sub" x="254" y="340">App Router</text>
+  <text class="label" x="254" y="374" text-anchor="middle">default 망 · 인터넷 차단</text>
 
   <path class="line" d="M144,184 H182" marker-end="url(#a)"/>
   <path class="line" d="M324,184 H376" marker-end="url(#a)"/>
   <text class="label" x="332" y="176">/api</text>
-  <path class="line" d="M254,216 V288" marker-end="url(#a)"/>
-  <text class="label" x="262" y="256">/</text>
+  <path class="line" d="M240,216 V288" marker-end="url(#a)"/>
+  <text class="label" x="232" y="256" text-anchor="end">/</text>
+  <path class="line" d="M268,288 V218" marker-end="url(#a)"/>
+  <text class="label" x="276" y="256">SSR 목록 (:8081)</text>
+
+  <!-- frontend 와 백엔드는 다른 망: 직접 연결 없음 -->
+  <path d="M324,322 H420 V242" fill="none" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <path d="M364,314 L380,330 M380,314 L364,330" stroke="#DC2626" stroke-width="2.2"/>
+  <text class="label" x="372" y="348" text-anchor="middle" style="fill:#DC2626">직접 연결 불가</text>
 
   <!-- 내부망 데이터 계층 -->
   <rect class="group" x="612" y="12" width="332" height="306" rx="10"/>
