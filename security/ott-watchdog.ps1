@@ -11,7 +11,9 @@
 #   2) IOC 프로세스명(xmrig/javae/minerd/cpuminer/kdevtmpfsi/kinsing/xRaPNJ 등) — docker top(호스트측)
 #   3) /tmp 내 위장 점(.)폴더에 들어있는 파일(.ICEi-unix/javae 패턴)
 # ============================================================================
-param([switch]$Test)   # -Test: 디스코드 알림만 한 번 보내고 종료(웹훅 동작 확인용)
+# -Test: 디스코드 알림만 한 번 보내고 종료(웹훅 동작 확인용)
+# -SelfTest: 컨테이너 다운 알림 판정만 시나리오로 돌린다. docker·Discord·상태 파일을 건드리지 않는다.
+param([switch]$Test, [switch]$SelfTest)
 $ErrorActionPreference = 'Continue'
 $base  = 'C:\solo-project\ott-project\security'
 $log   = Join-Path $base 'watchdog.log'
@@ -28,6 +30,119 @@ function Log($m){ $line = "$(Get-Date -Format o)  $m"; Add-Content -Path $log -V
 . (Join-Path $base 'alert-common.ps1')
 
 if ($Test) { Send-DiscordAlert ':white_check_mark: OTT 워치독 테스트 알림 — 이 메시지가 보이면 알림 설정 완료!'; Log 'test alert sent'; exit 0 }
+
+# --- 컨테이너 다운 알림 판정 (부수효과 없음, -SelfTest 가 이것만 돌린다) -------------
+# 재알림 간격은 ott-uptime.ps1 과 같다. 한 번만 알리면 묻힌다: ott-prometheus 가 2026-11-12 부터
+# 8일, 2026-12-17 부터 41시간 꺼져 있었고, 그동안 Prometheus 경보가 하나도 나가지 않았다.
+$repeatFirstMin = 60    # 다운 알림 뒤 첫 재알림
+$repeatEveryMin = 360   # 그 뒤 재알림 간격
+
+# $state: prev = 직전 점검의 다운 목록, alerted = 이미 알린 컨테이너(Name, Since, LastAt, Count)
+# $down : 이번 점검에서 running 이 아닌 것("이름=상태")
+function Step-ContainerWatch($state, $down, [datetime]$now) {
+  $stamp  = $now.ToString('o')
+  $status = [ordered]@{}
+  foreach ($d in $down) { $name, $st = $d -split '=', 2; $status[$name] = $st }
+  $entry = { param($name) [pscustomobject]@{ Name = $name; Since = $stamp; LastAt = $stamp; Count = 1 } }
+
+  # 상태 파일의 예전 형식은 alerted 가 이름 문자열뿐이다. 알린 시각을 모르므로 지금부터 센다.
+  $alerted = @($state.alerted | Where-Object { $_ } | ForEach-Object {
+    if ($_ -is [string]) { & $entry $_ } else { $_ | Select-Object Name, Since, LastAt, Count }
+  })
+  $still     = @($alerted | Where-Object { $status.Contains($_.Name) })
+  $recovered = @($alerted | Where-Object { -not $status.Contains($_.Name) } | ForEach-Object { $_.Name })
+
+  # 2회 연속 다운일 때만 알린다. 무중단 배포는 컨테이너를 하나씩 지웠다 다시 만들고
+  # 백엔드는 헬시까지 수십 초가 걸리므로, 한 번의 점검만 보고 알리면 배포마다 오탐이 난다
+  # (ott-uptime.ps1 의 failThreshold=2 와 같은 취지). 대신 탐지가 한 주기 늦는다.
+  $known = @($alerted | ForEach-Object { $_.Name })
+  $new   = @($status.Keys | Where-Object { @($state.prev) -contains $_ -and $known -notcontains $_ })
+
+  $due = @($still | Where-Object {
+    $gap = if ($_.Count -le 1) { $repeatFirstMin } else { $repeatEveryMin }
+    ($now - [datetime]$_.LastAt).TotalMinutes -ge $gap
+  })
+  foreach ($a in $due) { $a.LastAt = $stamp; $a.Count = $a.Count + 1 }
+
+  $alerts = @(); $notes = @()
+  if ($new) {
+    $detail = @($new | ForEach-Object { "$_=$($status[$_])" }) -join ', '
+    $notes  += "CONTAINER DOWN $detail"
+    $alerts += ":warning: **OTT 컨테이너 다운** — $detail`n2회 연속 점검에서 running 이 아니다. 배포 중이었다면 곧 복구 알림이 온다."
+  }
+  if ($due) {
+    $detail = @($due | ForEach-Object {
+      "$($_.Name)=$($status[$_.Name])(첫 알림 뒤 $([math]::Floor(($now - [datetime]$_.Since).TotalHours))시간)"
+    }) -join ', '
+    $notes  += "CONTAINER STILL DOWN $detail"
+    $alerts += ":warning: **OTT 컨테이너 여전히 다운** — $detail`n저절로 돌아오지 않고 있다. docker ps -a 와 docker logs 로 확인한다."
+  }
+  if ($recovered) {
+    # 복구 알림에 아직 안 돌아온 것을 함께 적는다. 이 줄이 빠지면 "복구"만 보고 끝난 줄 알게 된다.
+    # 2026-11-12: 14개 다운 → 13개 복구 알림이 갔고, 남은 ott-prometheus 는 8일 동안 꺼져 있었다.
+    $rest = @($still | ForEach-Object { $_.Name }) -join ', '
+    $notes  += "CONTAINER RECOVERED $($recovered -join ', ')$(if ($rest) { " (아직 다운: $rest)" })"
+    $alerts += ":white_check_mark: **OTT 컨테이너 복구** — $($recovered -join ', ')$(if ($rest) { "`n:warning: 아직 다운: $rest" })"
+  }
+  [pscustomobject]@{
+    State  = [pscustomobject]@{ prev = @($status.Keys); alerted = @($still) + @($new | ForEach-Object { & $entry $_ }) }
+    Alerts = $alerts
+    Notes  = $notes
+  }
+}
+function Read-ContainerState($path) {
+  if (Test-Path $path) {
+    try { return Get-Content $path -Raw -Encoding utf8 | ConvertFrom-Json } catch { }
+  }
+  [pscustomobject]@{ prev = @(); alerted = @() }
+}
+function Save-ContainerState($path, $s) { $s | ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $path -Encoding utf8 }
+
+function Invoke-SelfTest {
+  $t0 = [datetime]'2026-12-17T02:00:00'
+  function Al($name, $sinceMin, $lastMin, $count) {
+    [pscustomobject]@{ Name = $name; Since = $t0.AddMinutes(-$sinceMin).ToString('o'); LastAt = $t0.AddMinutes(-$lastMin).ToString('o'); Count = $count }
+  }
+  function St($prev, $alerted) { [pscustomobject]@{ prev = @($prev); alerted = @($alerted) } }
+  # 각 행: 이름, 이전 상태, 이번 다운 목록, 기대 알림 수, 알림에 있어야 할 문구, 기대 alerted("이름:횟수")
+  $cases = @(
+    @('전부 정상: 알림 없음',             (St @() @()),                         @(),                 0, '',            ''),
+    @('첫 다운은 보류',                   (St @() @()),                         @('a=exited'),       0, '',            ''),
+    @('2회 연속 다운: 첫 알림',           (St @('a') @()),                      @('a=exited'),       1, '컨테이너 다운** — a=exited', 'a:1'),
+    @('59분: 재알림 없음',                (St @('a') (Al 'a' 59 59 1)),         @('a=exited'),       0, '',            'a:1'),
+    @('60분: 첫 재알림',                  (St @('a') (Al 'a' 60 60 1)),         @('a=exited'),       1, '여전히 다운** — a=exited(첫 알림 뒤 1시간)', 'a:2'),
+    @('재알림 뒤 5시간 59분: 없음',       (St @('a') (Al 'a' 419 359 2)),       @('a=exited'),       0, '',            'a:2'),
+    @('재알림 뒤 6시간: 다시 알림',       (St @('a') (Al 'a' 420 360 2)),       @('a=exited'),       1, '7시간',       'a:3'),
+    @('여러 개가 동시에 차면 한 통으로',  (St @('a','b') @((Al 'a' 60 60 1), (Al 'b' 60 60 1))), @('a=absent','b=exited'), 1, 'b=exited', 'a:2,b:2'),
+    @('복구: 한 번 알리고 목록에서 뺌',   (St @('a') (Al 'a' 90 30 2)),         @(),                 1, '복구** — a',  ''),
+    @('일부 복구: 남은 것을 적음',        (St @('a','b') @((Al 'a' 30 30 1), (Al 'b' 30 30 1))), @('b=exited'), 1, '아직 다운: b', 'b:1'),
+    @('다시 다운되면 처음부터 센다',      (St @('a') @()),                      @('a=absent'),       1, '컨테이너 다운**', 'a:1'),
+    @('예전 형식 상태: 즉시 재알림 없음', (St @('a') @('a')),                   @('a=exited'),       0, '',            'a:1')
+  )
+  $failed = 0
+  $tmp = [System.IO.Path]::GetTempFileName()
+  try {
+    foreach ($c in $cases) {
+      # 상태를 파일로 한 번 거친다 — 원소 하나짜리 배열이 객체로 풀리는 PS 5.1 함정까지 본다.
+      Save-ContainerState $tmp $c[1]
+      $r = Step-ContainerWatch (Read-ContainerState $tmp) $c[2] $t0
+      $got  = @($r.State.alerted | ForEach-Object { "$($_.Name):$($_.Count)" }) -join ','
+      $pass = @($r.Alerts).Count -eq $c[3] -and "$($r.Alerts)".Contains($c[4]) -and $got -eq $c[5]
+      if (-not $pass) { $failed++ }
+      Write-Host ('{0}  {1} -> alerts={2} alerted=[{3}] {4}' -f $(if ($pass) { 'PASS' } else { 'FAIL' }), $c[0], @($r.Alerts).Count, $got, ($r.Notes -join '; '))
+    }
+    # 재알림을 보낸 다음 주기(5분 뒤)에는 조용해야 한다. 알린 시각을 갱신하지 않으면 5분마다 나간다.
+    $r = Step-ContainerWatch (St @('a') (Al 'a' 420 360 2)) @('a=exited') $t0
+    Save-ContainerState $tmp $r.State
+    $r = Step-ContainerWatch (Read-ContainerState $tmp) @('a=exited') $t0.AddMinutes(5)
+    $pass = @($r.Alerts).Count -eq 0
+    if (-not $pass) { $failed++ }
+    Write-Host ("{0}  재알림 5분 뒤: 없음 -> alerts={1}" -f $(if ($pass) { 'PASS' } else { 'FAIL' }), @($r.Alerts).Count)
+  } finally { Remove-Item $tmp -Force }
+  Write-Host "실패 $failed / $($cases.Count + 1)"
+  $failed
+}
+if ($SelfTest) { exit (Invoke-SelfTest) }
 
 # docker CLI 는 "OCI runtime exec failed: ..." 를 stderr 가 아니라 stdout 으로 낸다. 그래서
 # exec 자체가 실패하면 그 에러 문구가 find 결과인 척 담겨 멀쩡한 컨테이너를 침해로 오탐한다.
@@ -87,38 +202,11 @@ $down = @(foreach ($c in $expected) {
   $st = (& docker inspect -f '{{.State.Status}}' $c 2>$null)
   if (-not $st) { "$c=absent" } elseif ($st -ne 'running') { "$c=$st" }
 })
-$downNames = @($down | ForEach-Object { ($_ -split '=')[0] })
 
-# prev = 직전 점검의 다운 목록, alerted = 이미 알린 목록(복구될 때까지 재발송 안 함)
-$prev = @(); $alerted = @()
-if (Test-Path $cstate) {
-  try { $s = Get-Content $cstate -Raw | ConvertFrom-Json; $prev = @($s.prev); $alerted = @($s.alerted) } catch { }
-}
-
-# 2회 연속 다운일 때만 알린다. 무중단 배포는 컨테이너를 하나씩 지웠다 다시 만들고
-# 백엔드는 헬시까지 수십 초가 걸리므로, 한 번의 점검만 보고 알리면 배포마다 오탐이 난다
-# (ott-uptime.ps1 의 failThreshold=2 와 같은 취지). 대신 탐지가 한 주기 늦는다.
-$newDown   = @($downNames | Where-Object { $prev -contains $_ -and $alerted -notcontains $_ })
-$recovered = @($alerted   | Where-Object { $downNames -notcontains $_ })
-
-if ($newDown) {
-  $detail = (($down | Where-Object { $newDown -contains ($_ -split '=')[0] }) -join ', ')
-  Log "CONTAINER DOWN $detail"
-  Send-DiscordAlert (":warning: **OTT 컨테이너 다운** — $detail`n2회 연속 점검에서 running 이 아니다. 배포 중이었다면 곧 복구 알림이 온다.")
-}
-if ($recovered) {
-  # 복구 알림에 아직 안 돌아온 것을 함께 적는다. 재알림이 없으므로 이 줄이 빠지면
-  # "복구"만 보고 끝난 줄 알게 된다. 2026-11-12: 14개 다운 → 13개 복구 알림이 갔고,
-  # 남은 ott-prometheus 는 8일 동안 꺼져 있었다.
-  $stillDown = @($alerted | Where-Object { $downNames -contains $_ })
-  $rest = if ($stillDown) { " (아직 다운: $($stillDown -join ', '))" } else { '' }
-  Log "CONTAINER RECOVERED $($recovered -join ', ')$rest"
-  Send-DiscordAlert (":white_check_mark: **OTT 컨테이너 복구** — $($recovered -join ', ')" +
-    $(if ($stillDown) { "`n:warning: 아직 다운: $($stillDown -join ', ')" } else { '' }))
-}
-# 다음 점검을 위해 저장: prev 는 이번 다운 목록, alerted 는 아직 안 돌아온 것만 남긴다.
-$alerted = @(@($alerted | Where-Object { $downNames -contains $_ }) + $newDown | Select-Object -Unique)
-@{ prev = $downNames; alerted = $alerted } | ConvertTo-Json -Compress | Set-Content -Path $cstate -Encoding utf8
+$watch = Step-ContainerWatch (Read-ContainerState $cstate) $down (Get-Date)
+foreach ($n in $watch.Notes)  { Log $n }
+foreach ($m in $watch.Alerts) { Send-DiscordAlert $m }
+Save-ContainerState $cstate $watch.State
 if (-not $down) { Log "OK  all $($expected.Count) containers running" }
 
 foreach ($c in $targets) {

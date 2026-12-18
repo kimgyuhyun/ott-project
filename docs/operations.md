@@ -83,7 +83,7 @@ DLQ 는 "크기"가 아니라 "유입"을 본다. 브로커측 큐 깊이를 주
 - **호스트 디스크는 감시되지 않는다**: 위 디스크 경보는 백엔드 컨테이너가 보는 파일시스템 기준이다. Docker Desktop(WSL2)에서 컨테이너의 `df` 는 ext4 vhdx 의 최대 크기를 총량으로 보고한다. 2026-08-06 실측 — 컨테이너 기준 1007GiB 중 16% 사용, 같은 시각 호스트 C: 는 930GB 중 80% 사용(여유 185GB). 호스트가 먼저 차면 이 경보는 울리지 않는다. 호스트측 감시(워치독에 임계 검사 추가 또는 windows_exporter)가 따로 필요하다
 
 ### 가용성 감시
-- `security/ott-watchdog.ps1`: 서비스 상태 감시, 이상 시 알림
+- `security/ott-watchdog.ps1`: 5분마다 컨테이너 상태와 침해 징후를 본다. 컨테이너가 2회 연속 running 이 아니면 알리고, 계속 꺼져 있으면 1시간 뒤, 그 뒤 6시간마다 다시 알린다. 알림 판정은 `.\security\ott-watchdog.ps1 -SelfTest` 로 시험한다(실제 알림 없음)
 - `security/ott-uptime.ps1`: 1분마다 `https://laputa.kozow.com/` 를 호스트 안(`--resolve` 로 127.0.0.1)에서 본다. 가동률 기록(`uptime.log`), 다운·복구 알림. 다운이 이어지면 1시간 뒤, 그 뒤 6시간마다 다시 알린다
   - **자동 복구**: "443 연결 자체가 안 되는데(code=0) 컨테이너는 실행 중"이 10분 넘게 이어지면 호스트 포트 포워딩이 끊긴 것으로 보고 `docker restart ott-nginx` → 10분 뒤에도 같으면 `docker desktop restart` 순으로 조치하고 각각 Discord 로 알린다. 2026-12-01 의 46시간 다운(Docker 엔진 재기동 뒤 포워딩만 끊김, 재부팅으로 풀림)과 9/10·9/16·10/14·11/12 의 code=0 장기 다운이 이 모양이었다
   - **조치하지 않는 경우**: 배포 중(CD 러너의 `Runner.Worker` 프로세스, 손으로 돌린 `deploy*.ps1`), Docker 엔진 무응답, ott-nginx 미실행, nginx 가 뜬 지 10분 미만, HTTP 응답이 오는 다운(502 등은 nginx 가 살아 있다는 뜻). 한 다운에 Docker 재시작까지만 하고, nginx 재시작은 24시간 3회·Docker 재시작은 24시간 1회가 상한이다
