@@ -13,6 +13,7 @@ nginx       curl         # deploy*.ps1: 공개 진입점 점검
 nginx       wget         # deploy-rolling.ps1, cd.yml: 백엔드 health 대기
 prometheus  promtool     # deploy*.ps1: 설정·규칙 검사
 prometheus  wget         # check-observability.ps1: loki·prometheus·grafana 조회(Invoke-Probe)
+prometheus  kill         # deploy*.ps1: 규칙 재읽기 신호(SIGHUP)
 rabbitmq    rabbitmqctl  # check-container-hardening.ps1: 메모리 워터마크
 rabbitmq    cat          # check-container-hardening.ps1: 10-memory.conf
 postgres    psql         # check-db-privileges.ps1, restore-drill.ps1

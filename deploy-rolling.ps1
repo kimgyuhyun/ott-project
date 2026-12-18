@@ -319,10 +319,13 @@ if ($LASTEXITCODE -ne 0) { throw 'nginx -s reload failed' }
 # Note what the check cannot tell you: an empty rules directory is valid config,
 # so a passing check does not prove the rules were loaded. Confirm that with
 #   curl -s http://127.0.0.1:9090/api/v1/rules
+# Send the signal from inside, not with `docker kill -s HUP`: Docker marks the container
+# as manually stopped for ANY signal sent that way, and `restart: unless-stopped` then
+# leaves it down when the engine restarts (2026-11-12: down 8 days, 2026-12-17: 41 hours).
 Write-Host '=== Reloading Prometheus alert rules ==='
 docker exec ott-prometheus promtool check config /etc/prometheus/prometheus.yml
 if ($LASTEXITCODE -ne 0) { throw 'promtool check config failed - rules NOT reloaded, prometheus still evaluating the previous ones' }
-docker kill -s HUP ott-prometheus | Out-Null
+docker exec ott-prometheus kill -HUP 1
 if ($LASTEXITCODE -ne 0) { throw 'prometheus SIGHUP failed - alert rules were not reloaded' }
 
 # --- 6. Read-only smoke through nginx -----------------------------------------
