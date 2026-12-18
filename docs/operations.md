@@ -46,7 +46,7 @@
 ### 경보
 
 - **규칙 파일**: `monitoring/rules/*.yml` → 컨테이너의 `/etc/prometheus/rules` 에 디렉터리로 마운트, `monitoring/prometheus.yml` 의 `rule_files` 가 읽는다
-- **반영**: 배포 스크립트가 `promtool check config` 후 `docker kill -s HUP ott-prometheus`(정지 아님, 재읽기 신호). 규칙 파일은 bind mount 라 내용만 바뀌면 컨테이너가 재생성되지 않는다 — 리로드가 없으면 배포는 성공했는데 옛 규칙이 계속 돈다
+- **반영**: 배포 스크립트가 `promtool check config` 후 `docker exec ott-prometheus kill -HUP 1`(정지 아님, 재읽기 신호). `docker kill -s HUP` 는 쓰지 않는다 — Docker 가 신호 종류와 상관없이 "직접 멈춤" 으로 기록해, `restart: unless-stopped` 인데도 Docker 재시작 뒤 혼자 꺼진 채 남는다(2026-11-12 8일, 2026-12-17 41시간). 규칙 파일은 bind mount 라 내용만 바뀌면 컨테이너가 재생성되지 않는다 — 리로드가 없으면 배포는 성공했는데 옛 규칙이 계속 돈다
 - **적재 확인**: `curl -s http://127.0.0.1:9090/api/v1/rules` — `promtool` 통과는 규칙이 실제로 로드됐다는 뜻이 아니다(빈 디렉터리도 유효한 설정이다)
 - **화면**: Prometheus `127.0.0.1:9090/alerts`, Grafana 의 Alerting > Alert rules(데이터소스 관리 규칙)
 
