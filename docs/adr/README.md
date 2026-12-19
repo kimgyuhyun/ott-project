@@ -22,6 +22,7 @@
 | [0012](0012-published-containers-keep-egress.md) | 호스트 포트를 공개하는 컨테이너의 아웃바운드는 망 설정으로 막지 않는다 | 채택 (조건부) | 실측 (NAT 끈 브리지도 아웃바운드 열림) |
 | [0013](0013-migrate-outside-app.md) | DB 마이그레이션은 앱이 아니라 일회성 migrate 컨테이너가 한다 | 채택 | 실측 (앱·redis·frontend 에 슈퍼유저 비밀번호) |
 | [0014](0014-web-tier-split.md) | 백엔드를 frontend 와 다른 망(web-api)에 두고 nginx 만 양쪽에 붙인다 | 채택 | 실측 (frontend → actuator 6/6 응답) |
+| [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 채택 | 만료 재현과 대안 비교 |
 
 ## 아직 안 쓴 후보
 
