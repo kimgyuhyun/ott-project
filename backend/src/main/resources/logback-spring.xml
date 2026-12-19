@@ -5,7 +5,7 @@
     <springProperty scope="context" name="INSTANCE" source="loki.instance" defaultValue="ott-app"/>
 
     <!-- 콘솔 출력 설정 -->
-    <!-- [%X{requestId}] [%X{clientIp}] : MdcLoggingFilter 가 심은 요청 추적 ID/클라이언트 IP -->
+    <!-- [%X{requestId}] : MdcLoggingFilter 가 심은 요청 추적 ID -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS, Asia/Seoul} [%thread] [%X{requestId:-}] %-5level %logger{36} - %msg%n</pattern>
@@ -40,20 +40,22 @@
             <maxHistory>90</maxHistory>
         </rollingPolicy>
         <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS, Asia/Seoul} [%X{requestId:-}] [%X{clientIp:-}] %-5level - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS, Asia/Seoul} [%X{requestId:-}] %-5level - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- 인증 감사 전용 로거: 콘솔과 전용 파일에만 출력(루트로 전파하지 않음) -->
+    <!-- 인증 감사 전용 로거: 콘솔·전용 파일·Loki로 출력(루트로 전파하지 않음) -->
     <logger name="AUTH_AUDIT" level="INFO" additivity="false">
         <appender-ref ref="AUTH_AUDIT" />
         <appender-ref ref="CONSOLE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <!-- 결제 관련 로그를 INFO 레벨로 설정 -->
     <logger name="com.ottproject.ottbackend.service.PaymentCommandService" level="INFO" additivity="false">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <logger name="com.ottproject.ottbackend.service.PaymentWebhookService" level="INFO" additivity="false">
@@ -64,24 +66,28 @@
     <logger name="com.ottproject.ottbackend.service.PaymentReadService" level="INFO" additivity="false">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <!-- 웹훅 처리 로그를 상세하게 기록 -->
     <logger name="com.ottproject.ottbackend.controller.PaymentController" level="INFO" additivity="false">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <!-- 멤버십 관련 로그 -->
     <logger name="com.ottproject.ottbackend.service.MembershipEligibilityService" level="INFO" additivity="false">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <!-- 플레이어 인증 관련 로그 -->
     <logger name="com.ottproject.ottbackend.service.PlaybackAuthService" level="INFO" additivity="false">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />
+        <appender-ref ref="LOKI" />
     </logger>
 
     <!-- 스프링 프레임워크 로그 -->
