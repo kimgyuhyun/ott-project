@@ -307,6 +307,10 @@ springdoc:
 # PLATFORM 1절의 "actuator 는 health 외에 외부로 공개하지 않는다" 를 어기지 않는다 -
 # 외부 공개가 아니라 내부망 노출이고, 그 경로는 prometheus 가 이미 쓰고 있다.
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
   endpoints:
     web:
       exposure:
