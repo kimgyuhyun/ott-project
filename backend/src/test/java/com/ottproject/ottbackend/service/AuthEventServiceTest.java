@@ -1,5 +1,9 @@
 package com.ottproject.ottbackend.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -15,10 +19,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
 
 class AuthEventServiceTest {
     private final AuthEventRepository events = mock(AuthEventRepository.class);
@@ -39,17 +39,21 @@ class AuthEventServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = AuthEventType.class, names = {"LOGIN_SUCCESS", "LOGIN_FAIL"})
+    @EnumSource(
+            value = AuthEventType.class,
+            names = {"LOGIN_SUCCESS", "LOGIN_FAIL"})
     void 로그인_원문은_저장하고_로그에서는_제외한다(AuthEventType type) {
         String reason = type == AuthEventType.LOGIN_FAIL ? "private detail" : null;
         service.record(type, AuthProvider.LOCAL, "test@example.org", "192.0.2.1", "agent", "session-secret", reason);
 
         var saved = ArgumentCaptor.forClass(AuthEvent.class);
         verify(events).save(saved.capture());
-        assertThat(saved.getValue()).extracting("email", "ipAddress", "sessionId", "failReason")
+        assertThat(saved.getValue())
+                .extracting("email", "ipAddress", "sessionId", "failReason")
                 .containsExactly("test@example.org", "192.0.2.1", "session-secret", reason);
         assertThat(logs.list).singleElement().satisfies(log -> {
-            assertThat(log.getFormattedMessage()).contains(type.name(), "LOCAL")
+            assertThat(log.getFormattedMessage())
+                    .contains(type.name(), "LOCAL")
                     .doesNotContain("test@example.org", "192.0.2.1", "session-secret", "private detail");
             assertThat(log.getThrowableProxy()).isNull();
         });
@@ -61,7 +65,8 @@ class AuthEventServiceTest {
         service.record(AuthEventType.LOGIN_FAIL, null, "test@example.org", null, null, null, null);
 
         assertThat(logs.list).singleElement().satisfies(log -> {
-            assertThat(log.getFormattedMessage()).contains("LOGIN_FAIL", "IllegalStateException")
+            assertThat(log.getFormattedMessage())
+                    .contains("LOGIN_FAIL", "IllegalStateException")
                     .doesNotContain("test@example.org", "session-secret");
             assertThat(log.getThrowableProxy()).isNull();
         });

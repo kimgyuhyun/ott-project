@@ -77,11 +77,18 @@ public class AuthEventService {
             // 파일 감사 로그 이중화 (DB 와 별개로 추적 가능)
             auditLog.info(
                     "event={} provider={} userId={} reason={}",
-                    type, provider, userId, auditReason(type, provider, failReason));
+                    type,
+                    provider,
+                    userId,
+                    auditReason(type, provider, failReason));
         } catch (Exception ex) {
             // 감사 로그 적재 실패가 인증 흐름을 깨지 않도록 방어
-            auditLog.error("인증 이벤트 기록 실패: type={} provider={} userId={} error={}",
-                    type, provider, userId, ex.getClass().getSimpleName());
+            auditLog.error(
+                    "인증 이벤트 기록 실패: type={} provider={} userId={} error={}",
+                    type,
+                    provider,
+                    userId,
+                    ex.getClass().getSimpleName());
         }
     }
 
