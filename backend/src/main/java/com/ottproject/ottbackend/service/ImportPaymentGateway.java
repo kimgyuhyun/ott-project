@@ -274,10 +274,10 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
             // 아임포트는 논리적 실패도 200 + code != 0 으로 주므로 code 와 response 를 함께 본다.
             return code != null && code.intValue() == 0 && nested(bodyMap, "response", "customer_uid") != null;
         } catch (org.springframework.web.client.HttpClientErrorException e) {
-            log.info("빌링키 미발급 - customer_uid: {}, status: {}", customerUid, e.getStatusCode());
+            log.info("빌링키 미발급 - status: {}", e.getStatusCode());
             return false;
         } catch (Exception e) {
-            log.warn("빌링키 조회 실패(발급 안 된 것으로 취급) - customer_uid: {}", customerUid, e);
+            log.warn("빌링키 조회 실패(발급 안 된 것으로 취급) - error: {}", e.getClass().getSimpleName());
             return false;
         }
     }

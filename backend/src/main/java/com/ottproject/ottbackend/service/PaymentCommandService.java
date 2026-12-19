@@ -650,7 +650,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         pm.applyListingOptions(true, 100, "카카오페이 정기결제");
         paymentMethodRepository.save(pm);
         payment.attachPaymentMethod(pm);
-        log.info("빌링키 확인 - 저장 결제수단 등록 완료. userId: {}, customer_uid: {}", userId, customerUid);
+        log.info("빌링키 확인 - 저장 결제수단 등록 완료. userId: {}, paymentId: {}", userId, paymentId);
     }
 
     /**

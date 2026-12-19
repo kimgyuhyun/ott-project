@@ -391,7 +391,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                             "재청구 결과 미확정 - subscriptionId: {}, merchantUid: {}, 사유: {}",
                             plan.subscriptionId(),
                             merchantUid,
-                            ex.getMessage());
+                            ex.failureType);
                     return ChargeOutcome.ambiguous();
                 }
                 attemptRecorder.markAttemptFailed(paymentId, LocalDateTime.now()); // 확정 실패로 닫는다
@@ -400,10 +400,10 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             } catch (Exception ex) { // 게이트웨이 계약 밖의 예외
                 // 승인 여부를 알 수 없으므로 확정 실패로 취급하면 안 된다(위와 같은 이유).
                 log.warn(
-                        "재청구 결과 미확정(예상 못한 예외) - subscriptionId: {}, merchantUid: {}",
+                        "재청구 결과 미확정(예상 못한 예외) - subscriptionId: {}, merchantUid: {}, error: {}",
                         plan.subscriptionId(),
                         merchantUid,
-                        ex);
+                        ex.getClass().getSimpleName());
                 return ChargeOutcome.ambiguous();
             }
         }
