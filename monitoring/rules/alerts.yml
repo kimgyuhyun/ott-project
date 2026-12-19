@@ -12,15 +12,39 @@
 #   미룬 경보(오류율·지연·인증 실패 급증·배포 실패)와 거는 시점은
 #   docs/operations.md 의 "경보" 절에 적어뒀다.
 #
-# 알아둘 것 — 이 규칙들은 아직 아무에게도 발송되지 않는다:
-#   이 스택에는 Alertmanager 가 없다. firing 되어도 Prometheus 의 /alerts 화면과
-#   Grafana(Alerting > Alert rules, 데이터소스 관리 규칙)에만 뜬다. 전달 경로는
-#   docs/operations.md 의 "경보" 절에 남긴 후속 과제다.
+# 호스트의 ott-alert-relay.ps1 이 5분마다 firing 경보를 Discord 로 전달한다.
 
 groups:
   - name: ott-absolute-thresholds
     # 15초 스크레이프이므로 평가 주기는 global.evaluation_interval(15s)을 따른다.
     rules:
+      # 고정 타깃별 성공 시계열이 없으면 수집 실패와 타깃 누락을 함께 잡는다.
+      # 한 대라도 성공해야 warning 이 유지된다. 시간 근거는 docs/operations.md 참고.
+      - alert: BackendInstanceDown
+        expr: |
+          max by (job, instance) (
+            up{job="ott-backend",instance=~"ott-app(-2)?:8090"} == 0
+            or absent(up{job="ott-backend",instance="ott-app:8090"})
+            or absent(up{job="ott-backend",instance="ott-app-2:8090"})
+          )
+          and on() (up{job="ott-backend",instance=~"ott-app(-2)?:8090"} == 1)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: '백엔드 수집 중단 — {{ $labels.instance }}'
+          description: '나머지 한 대는 수집 중이다. 배포 상태와 Prometheus 타깃 오류를 확인한다.'
+
+      - alert: BackendAllDown
+        expr: 'absent(up{job="ott-backend",instance=~"ott-app(-2)?:8090"} == 1)'
+        for: 30s
+        labels:
+          job: ott-backend
+          severity: critical
+        annotations:
+          summary: '백엔드 두 대 모두 수집 중단'
+          description: 'Prometheus 타깃과 네트워크, 서비스 접근성을 즉시 확인한다.'
+
       # --- DLQ ----------------------------------------------------------------
       # 무엇을 보는가: 크기가 아니라 "유입"이다.
       #   브로커측 큐 깊이를 주는 익스포터가 이 스택에 없다(Prometheus 는 백엔드
@@ -29,8 +53,7 @@ groups:
       #   레코드 수를 셀 수 있다. DLT 에는 소비자가 없으므로(KafkaConfig 참고)
       #   한 번 들어간 메시지는 스스로 사라지지 않는다 → 유입 > 0 이면 적재 > 0 이다.
       #
-      # 창을 24시간으로 잡은 이유: 발송 경로가 없어 사람이 화면을 볼 때까지 떠 있어야
-      #   한다. 짧은 창으로 두면 아무도 못 본 채 알아서 해소된다.
+      # 24시간 창으로 릴레이 폴링 사이의 유입도 화면에서 확인할 수 있게 한다.
       #   한계: 배포로 컨테이너가 교체되면 옛 시계열이 끊겨 경보도 함께 사라진다.
       #   (그 시점 이후의 적재량은 화면에서 사라져도 DLT 에 그대로 남아 있다)
       - alert: KafkaDlqInflow
@@ -112,8 +135,7 @@ groups:
       #   2차 방어다. 임계가 8시간이라 5분 늦게 뜨는 것은 대응에 아무 차이가 없다.
       #
       # 보이지 않는 것: 두 인스턴스가 모두 내려가면 시계열 자체가 사라져 이 식은 아무것도 반환하지
-      #   않는다(= 경보도 안 뜬다). 그 경우는 이 규칙이 아니라 up 기반 감시가 잡아야 하는데
-      #   이 스택에는 아직 없다 — docs/operations.md 의 후속 과제에 함께 적어둔다.
+      #   않는다(= 경보도 안 뜬다). 두 타깃의 수집 중단은 BackendAllDown 에서 감지한다.
       - alert: BillingBatchStalled
         expr: 'time() - max(max_over_time(billing_batch_last_success_timestamp_seconds[30m])) > 28800'
         for: 5m
