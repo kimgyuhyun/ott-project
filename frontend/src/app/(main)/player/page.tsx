@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   getEpisodeStreamUrl,
+  PlayerApiError,
   saveEpisodeProgress,
   getEpisodeProgress,
   getNextEpisode,
@@ -16,6 +17,7 @@ import { useAuth } from "@/lib/AuthContext";
 import LoginRequiredModal from "@/components/auth/LoginRequiredModal";
 import { AnimeDetail, Episode } from "@/types/anime";
 import { SkipMeta } from "@/types/player";
+import { attachHls } from "./hlsPlayback";
 import styles from "./player.module.css";
 
 // 화질 라벨(auto/1080p/720p/480p) → hls.js 레벨 인덱스.
@@ -61,6 +63,8 @@ function PlayerContent() {
     videoRef.current = node;
     setVideoNode(node);
   }, []);
+  const restoring = useRef(false);
+  const resumePosition = useRef(0);
   const [streamUrl, setStreamUrl] = useState<string>("");
   const [animeInfo, setAnimeInfo] = useState<AnimeDetail | null>(null);
   const [episodeInfo, setEpisodeInfo] = useState<Episode | null>(null);
@@ -130,8 +134,9 @@ function PlayerContent() {
   const [showLoginModal, setShowLoginModal] = useState(false);
 
   useEffect(() => {
+    const controller = new AbortController();
     if (episodeId && animeId) {
-      loadPlayerData();
+      loadPlayerData(controller.signal);
       loadAnimeInfo();
       loadNextEpisode();
       loadSkipMeta();
@@ -139,6 +144,7 @@ function PlayerContent() {
       setError("에피소드 정보가 없습니다.");
       setIsLoading(false);
     }
+    return () => controller.abort();
   }, [episodeId, animeId]);
 
   // 멤버십 상태 로드: 로그인 시에만 조회. 비로그인/오류는 비구독 처리
@@ -187,7 +193,7 @@ function PlayerContent() {
 
   const saveProgress = useCallback(async () => {
     // 엣지 케이스 검증
-    if (!episodeId || !isLoggedIn || !videoRef.current) {
+    if (restoring.current || !episodeId || !isLoggedIn || !videoRef.current) {
       return;
     }
 
@@ -236,7 +242,13 @@ function PlayerContent() {
   // 페이지를 나갈 때 시청 진행률 저장
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (currentTime > 0 && duration > 0 && episodeId && isLoggedIn) {
+      if (
+        !restoring.current &&
+        currentTime > 0 &&
+        duration > 0 &&
+        episodeId &&
+        isLoggedIn
+      ) {
         // 동기적으로 저장 (navigator.sendBeacon 사용)
         // Blob 으로 Content-Type 을 application/json 으로 지정해야 백엔드 @RequestBody 가 파싱함
         // (문자열로 넘기면 text/plain 으로 전송되어 415 로 실패)
@@ -366,101 +378,48 @@ function PlayerContent() {
     setShowControls(false);
   };
 
-  // HLS 소스 연결: m3u8 은 hls.js 를 우선 사용(수동 화질 레벨 제어를 위해).
-  // 주의: 요즘 Chrome/Edge 도 canPlayType('application/vnd.apple.mpegurl')='maybe' 로
-  // HLS 네이티브 지원을 보고한다. 네이티브를 먼저 검사하면 hls.js 인스턴스가 안 만들어져
-  // 수동 화질 선택이 동작하지 않는다(네이티브 HLS 는 JS 레벨 전환 API 가 없음).
-  // 그래서 hls.js 가 지원되면 항상 hls.js 로 재생하고, 미지원(iOS Safari)일 때만 네이티브로 폴백한다.
+  // 같은 화의 재발급은 이 연결 안에서만 처리한다. 이어보기 조회는 최초 한 번이다.
   useEffect(() => {
-    const video = videoNode;
-    if (!video || !streamUrl) return undefined;
-
-    // m3u8 이 아니면(더미 mp4 등) 그대로 재생
+    if (!videoNode || !streamUrl || !episodeId) return;
     if (!streamUrl.includes(".m3u8")) {
-      video.src = streamUrl;
-      return undefined;
+      videoNode.src = streamUrl;
+      return;
     }
-
-    // hls.js 사용 (동적 import 로 초기 번들 크기/SSR 이슈 회피)
-    let hls: import("hls.js").default | null = null;
-    let destroyed = false;
-    void import("hls.js").then(({ default: Hls }) => {
-      const el = videoRef.current;
-      if (destroyed || !el) return;
-      if (!Hls.isSupported()) {
-        el.src = streamUrl; // hls.js 미지원(iOS Safari): 네이티브 HLS 폴백(레벨 제어 불가)
-        return;
-      }
-      hls = new Hls();
-      hlsRef.current = hls;
-      hls.loadSource(streamUrl);
-      hls.attachMedia(el);
-      // 매니페스트에서 레벨 목록을 얻은 뒤, 저장된 화질 선호를 적용(auto 면 ABR 유지)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (hls)
-          hls.currentLevel = qualityToHlsLevel(
-            videoQualityRef.current,
-            hls.levels,
-          );
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        // hls.js 표준 복구 패턴: 네트워크/미디어 오류는 복구 시도, 그 외는 폐기
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          hls?.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls?.recoverMediaError();
-        } else {
-          hls?.destroy();
-        }
-      });
-    });
-
+    const dispose = attachHls(
+      videoNode,
+      Number(episodeId),
+      streamUrl,
+      resumePosition.current,
+      (instance) => {
+        hlsRef.current = instance;
+        instance.currentLevel = qualityToHlsLevel(
+          videoQualityRef.current,
+          instance.levels,
+        );
+      },
+      (value) => {
+        restoring.current = value;
+      },
+      setError,
+    );
     return () => {
-      destroyed = true;
-      if (hls) hls.destroy();
+      dispose();
       hlsRef.current = null;
     };
-  }, [streamUrl, videoNode]);
+  }, [streamUrl, videoNode, episodeId]);
 
-  // 비디오 자동 재생 시도 - 에피소드 변경 시에만 실행
-  useEffect(() => {
-    if (videoRef.current && streamUrl && isLoggedIn) {
-      const video = videoRef.current;
-
-      // 에피소드 변경 시 진행률 초기화
-      setCurrentTime(0);
-
-      // 비디오 로드 완료 후 자동 재생 시도
-      const handleCanPlay = async () => {
-        try {
-          await video.play();
-          setIsPlaying(true);
-        } catch {
-          // 브라우저 자동재생 정책상 실패하면 사용자가 직접 재생해야 함
-          setIsPlaying(false);
-        }
-      };
-
-      video.addEventListener("canplay", handleCanPlay);
-
-      return () => {
-        video.removeEventListener("canplay", handleCanPlay);
-      };
-    }
-    return undefined;
-  }, [streamUrl, isLoggedIn, episodeId]); // episodeId 추가하여 에피소드 변경 시에만 실행
-
-  const loadPlayerData = async () => {
+  const loadPlayerData = async (signal: AbortSignal) => {
     if (!episodeId) return;
 
     try {
       setIsLoading(true);
-      const data = await getEpisodeStreamUrl(parseInt(episodeId));
+      const data = await getEpisodeStreamUrl(parseInt(episodeId), signal);
+      if (signal.aborted) return;
       setStreamUrl(data.url);
 
       // 기존 진행률 로드 (에피소드별 독립적)
       const progress = await getEpisodeProgress(parseInt(episodeId));
+      if (signal.aborted) return;
       if (progress && progress.positionSec > 0) {
         const savedPosition = progress.positionSec;
         const savedDuration = progress.durationSec || 0;
@@ -471,18 +430,18 @@ function PlayerContent() {
         const isEffectivelyFinished =
           savedDuration > 0 &&
           savedPosition >= savedDuration - RESUME_END_THRESHOLD_SEC;
-        setCurrentTime(isEffectivelyFinished ? 0 : savedPosition);
+        resumePosition.current = isEffectivelyFinished ? 0 : savedPosition;
+        setCurrentTime(resumePosition.current);
       } else {
         setCurrentTime(0);
       }
     } catch (error) {
+      if (signal.aborted) return;
       console.error("스트림 URL 로드 실패:", error);
 
-      // 403 에러 시 스트림 URL을 빈 문자열로 설정하여 로그인 필요 메시지 표시
       if (
-        error instanceof Error &&
-        (error.message.includes("403") ||
-          error.message.includes("재생 권한이 없습니다"))
+        error instanceof PlayerApiError &&
+        (error.status === 401 || error.status === 403)
       ) {
         setStreamUrl("");
         setError(null); // 에러 상태 초기화
@@ -495,7 +454,7 @@ function PlayerContent() {
         "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4",
       );
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   };
 
@@ -565,6 +524,7 @@ function PlayerContent() {
   const handleTimeUpdate = useCallback(
     (event: React.SyntheticEvent<HTMLVideoElement, Event>) => {
       const video = event.currentTarget;
+      if (restoring.current) return;
       const newCurrentTime = video.currentTime;
       const newDuration = video.duration;
 
@@ -807,6 +767,12 @@ function PlayerContent() {
         <div className={styles.errorContent}>
           <div className={styles.errorTitle}>오류가 발생했습니다</div>
           <div className={styles.errorMessage}>{error}</div>
+          <button
+            onClick={() => window.location.reload()}
+            className={styles.backButton}
+          >
+            다시 시도
+          </button>
           <button onClick={() => router.back()} className={styles.backButton}>
             뒤로 가기
           </button>
@@ -904,12 +870,14 @@ function PlayerContent() {
                   onEnded={handleVideoEnded}
                   onSeeked={(event: React.SyntheticEvent<HTMLVideoElement>) => {
                     const video = event.currentTarget;
+                    if (restoring.current) return;
                     setCurrentTime(video.currentTime);
                     saveProgress(); // 구간 이동 시에도 진행률 저장
                   }}
                   onLoadedMetadata={() => {
                     // 저장된 이어보기 위치로 이동
                     if (
+                      !streamUrl.includes(".m3u8") &&
                       videoRef.current &&
                       currentTime > 0 &&
                       videoRef.current.duration > 0
@@ -920,7 +888,7 @@ function PlayerContent() {
                   }}
                   onClick={handlePlayPause} // 화면 클릭으로 재생/정지 토글
                   controls={false}
-                  autoPlay
+                  autoPlay={!streamUrl.includes(".m3u8")}
                   style={{ cursor: "pointer" }}
                 />
 
@@ -1529,6 +1497,11 @@ function PlayerContent() {
   );
 }
 
+function EpisodePlayer() {
+  const params = useSearchParams();
+  return <PlayerContent key={params.get("episodeId")} />;
+}
+
 export default function PlayerPage() {
   return (
     <Suspense
@@ -1538,7 +1511,7 @@ export default function PlayerPage() {
         </div>
       }
     >
-      <PlayerContent />
+      <EpisodePlayer />
     </Suspense>
   );
 }
