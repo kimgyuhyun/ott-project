@@ -51,7 +51,7 @@ public class OAuth2AuthSuccessHandler extends SimpleUrlAuthenticationSuccessHand
     public void onAuthenticationSuccess(
             HttpServletRequest request, HttpServletResponse response, Authentication authentication)
             throws IOException, ServletException {
-        log.info("OAuth2 로그인 성공: {}", authentication.getName());
+        log.info("OAuth2 로그인 성공");
 
         // 소셜 로그인 성공 감사 로그 기록(비동기) - 통계 스냅샷의 원천 데이터가 됨
         authEventService.record(

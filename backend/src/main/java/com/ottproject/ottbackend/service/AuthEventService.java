@@ -61,8 +61,8 @@ public class AuthEventService {
             String userAgent,
             String sessionId,
             String failReason) {
+        Long userId = null;
         try {
-            Long userId = null;
             if (email != null && !email.isBlank()) {
                 // 이메일로 사용자 식별 시도(없으면 null 유지 → 실패/미식별 케이스)
                 userId = userRepository
@@ -76,17 +76,19 @@ public class AuthEventService {
 
             // 파일 감사 로그 이중화 (DB 와 별개로 추적 가능)
             auditLog.info(
-                    "event={} provider={} email={} userId={} ip={} sessionId={} reason={}",
-                    type,
-                    provider,
-                    email,
-                    userId,
-                    ip,
-                    sessionId,
-                    failReason);
+                    "event={} provider={} userId={} reason={}",
+                    type, provider, userId, auditReason(type, provider, failReason));
         } catch (Exception ex) {
             // 감사 로그 적재 실패가 인증 흐름을 깨지 않도록 방어
-            auditLog.error("인증 이벤트 기록 실패: type={}, email={}, error={}", type, email, ex.getMessage(), ex);
+            auditLog.error("인증 이벤트 기록 실패: type={} provider={} userId={} error={}",
+                    type, provider, userId, ex.getClass().getSimpleName());
         }
+    }
+
+    // 실패 사유에는 인증 예외 메시지가 들어올 수 있어 고정된 분류만 출력한다.
+    private static String auditReason(AuthEventType type, AuthProvider provider, String failReason) {
+        if (type != AuthEventType.LOGIN_FAIL) return null;
+        if ("계정 잠금(로그인 실패 횟수 초과)".equals(failReason)) return "ACCOUNT_LOCKED";
+        return provider == AuthProvider.LOCAL ? "LOCAL_AUTH_FAILED" : "OAUTH2_FAILED";
     }
 }

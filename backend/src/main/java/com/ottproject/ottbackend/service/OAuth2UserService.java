@@ -64,7 +64,6 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
 
             // 기본 OAuth2UserService를 통해 사용자 정보 로드
             OAuth2User oAuth2User = super.loadUser(userRequest); // 부모 클래스의 loadUser 메서드 호출하여 기본 사용자 정보 로드
-            log.info("OAuth2 사용자 정보 로드 완료 - Attributes: {}", oAuth2User.getAttributes()); // 로그 출력 - 받은 정보 확인
 
             // 소셜 로그인 제공자 정보 추출
             String provider =
@@ -81,11 +80,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
 
             // 추출된 정보를 로그로 출력
             log.info(
-                    "OAuth2 사용자 정보 추출 - Email: {}, Name: {}, Provider: {}, EmailVerified: {}",
-                    email,
-                    name,
-                    providerId,
-                    emailVerified); // 로그 출력 - 추출된 정보 확인
+                    "OAuth2 사용자 정보 추출 - Provider: {}, EmailVerified: {}", authProvider, emailVerified); // 로그 출력 - 추출된 정보 확인
 
             // [#6] 이메일 미제공 차단: 임시 이메일을 만들지 않고 로그인을 실패시킨다.
             // (이메일 동의를 받지 않으면 비밀번호 찾기/중복 식별이 불가능한 깨진 계정이 생기므로)
@@ -107,8 +102,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
             log.error(
                     "OAuth2 사용자 정보 로드 중 오류 발생 - Provider: {}, Error: {}",
                     userRequest.getClientRegistration().getRegistrationId(),
-                    e.getMessage(),
-                    e); // 에러 로그 출력
+                    e.getClass().getSimpleName()); // 에러 로그 출력
             throw e; // 예외를 다시 던져서 OAuth2FailureHandler에서 처리하도록 함
         } finally {
             // ThreadLocal 누수 방지
@@ -140,7 +134,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
                     throw new IllegalArgumentException("지원하지 않는 소셜 로그인 제공자: " + provider); // 예외 발생
             }
         } catch (Exception e) {
-            log.error("이메일 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getMessage()); // 에러 로그 출력
+            log.error("이메일 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getClass().getSimpleName()); // 에러 로그 출력
             return null; // 추출 실패 시 null (호출부에서 로그인 실패 처리)
         }
     }
@@ -172,7 +166,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
                     return false;
             }
         } catch (Exception e) {
-            log.error("이메일 검증 여부 추출 중 오류 - Provider: {}, Error: {}", provider, e.getMessage());
+            log.error("이메일 검증 여부 추출 중 오류 - Provider: {}, Error: {}", provider, e.getClass().getSimpleName());
             return false; // 불확실하면 미검증으로 간주(보수적)
         }
     }
@@ -232,7 +226,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
                     throw new IllegalArgumentException("지원하지 않는 소셜 로그인 제공자: " + provider); // 예외 발생
             }
         } catch (Exception e) {
-            log.error("이름 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getMessage()); // 에러 로그 출력
+            log.error("이름 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getClass().getSimpleName()); // 에러 로그 출력
             return provider + " User"; // 기본 이름 반환
         }
     }
@@ -279,7 +273,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
                     throw new IllegalArgumentException("지원하지 않는 소셜 로그인 제공자: " + provider); // 예외 발생
             }
         } catch (Exception e) {
-            log.error("ID 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getMessage()); // 에러 로그 출력
+            log.error("ID 추출 중 오류 발생 - Provider: {}, Error: {}", provider, e.getClass().getSimpleName()); // 에러 로그 출력
             return provider + "_" + System.currentTimeMillis(); // 임시 ID 생성
         }
     }
@@ -334,7 +328,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
         SocialAccount firstLink = SocialAccount.createSocialAccount(saved, authProvider, providerId, email);
         socialAccountRepository.save(firstLink);
 
-        log.info("신규 소셜 사용자 생성됨 - ID: {}, 이메일: {}", saved.getId(), saved.getEmail());
+        log.info("신규 소셜 사용자 생성됨 - ID: {}", saved.getId());
         isNewUserFlag.set(Boolean.TRUE);
         return saved;
     }

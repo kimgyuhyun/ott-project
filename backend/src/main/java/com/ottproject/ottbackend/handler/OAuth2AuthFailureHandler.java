@@ -45,7 +45,7 @@ public class OAuth2AuthFailureHandler extends SimpleUrlAuthenticationFailureHand
     public void onAuthenticationFailure(
             HttpServletRequest request, HttpServletResponse response, AuthenticationException exception)
             throws IOException, ServletException {
-        log.error("OAuth2 로그인 실패: {}", exception.getMessage(), exception);
+        log.warn("OAuth2 로그인 실패: {}", exception.getClass().getSimpleName());
 
         // 소셜 로그인 실패 감사 로그 기록(비동기)
         // - 실패 단계에서는 이메일/제공자를 신뢰성 있게 알 수 없어 null 로 두고, 사유만 남긴다.
