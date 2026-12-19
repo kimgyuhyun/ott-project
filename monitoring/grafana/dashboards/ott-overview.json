@@ -114,6 +114,37 @@
       "datasource": { "type": "loki", "uid": "ottloki" },
       "options": { "showTime": true, "wrapLogMessage": true, "enableLogDetails": true, "dedupStrategy": "none", "sortOrder": "Descending" },
       "targets": [ { "refId": "A", "datasource": { "type": "loki", "uid": "ottloki" }, "expr": "{app=\"ott-backend\"}" } ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "전체 API 응답시간 p95",
+      "description": "두 인스턴스의 버킷을 합산한 요청 기준 p95. 요청이 적으면 소수의 느린 요청에 좌우된다. 요청이나 수집 표본이 부족하면 값이 없을 수 있다.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
+      "datasource": { "type": "prometheus", "uid": "ottprometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10 }, "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "ottprometheus" }, "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"ott-backend\",uri=~\"/api/.*\"}[$__rate_interval]))) >= 0", "legendFormat": "전체 API" } ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "인스턴스별 API 응답시간 p95",
+      "description": "인스턴스별 요청 분포의 p95. 요청 구성에 따라 차이가 날 수 있다. 요청이 적으면 소수의 느린 요청에 좌우된다. 요청이나 수집 표본이 부족하면 값이 없을 수 있다.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
+      "datasource": { "type": "prometheus", "uid": "ottprometheus" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10 }, "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "ottprometheus" }, "expr": "histogram_quantile(0.95, sum by (instance, le) (rate(http_server_requests_seconds_bucket{job=\"ott-backend\",uri=~\"/api/.*\"}[$__rate_interval]))) >= 0", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "응답시간 p95가 느린 API 상위 10개",
+      "description": "조회 종료 시점 직전 15분의 URI 템플릿별 p95. 메서드와 인스턴스를 합산한다. 요청이 적으면 소수의 느린 요청에 좌우된다. 요청이나 수집 표본이 부족하면 값이 없을 수 있다.",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 56 },
+      "datasource": { "type": "prometheus", "uid": "ottprometheus" },
+      "transformations": [ { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "uri": "API", "Value": "p95" } } } ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "datasource": { "type": "prometheus", "uid": "ottprometheus" }, "expr": "topk(10, histogram_quantile(0.95, sum by (uri, le) (rate(http_server_requests_seconds_bucket{job=\"ott-backend\",uri=~\"/api/.*\"}[15m]))) >= 0)", "instant": true, "range": false, "format": "table" } ]
     }
   ]
 }
