@@ -41,6 +41,14 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(ConcurrentStreamLimitException.class)
+    public ResponseEntity<java.util.Map<String, Object>> handleConcurrentStreamLimit(
+            ConcurrentStreamLimitException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(java.util.Map.of("code", "CONCURRENT_STREAM_LIMIT", "limit", ex.getLimit()));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ApiError> handleRse(ResponseStatusException ex) {
         log.warn("ResponseStatusException: status={}, reason={}", ex.getStatusCode(), ex.getReason(), ex);

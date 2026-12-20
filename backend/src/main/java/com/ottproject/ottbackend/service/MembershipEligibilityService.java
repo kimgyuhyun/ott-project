@@ -31,4 +31,11 @@ public class MembershipEligibilityService { // 멤버십 자격 판별
                 .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .isPresent(); // 유효 구독 존재 여부
     }
+
+    public int concurrentStreams(Long userId) {
+        return membershipSubscriptionRepository
+                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, LocalDateTime.now())
+                .map(subscription -> subscription.getMembershipPlan().getConcurrentStreams())
+                .orElse(1);
+    }
 }
