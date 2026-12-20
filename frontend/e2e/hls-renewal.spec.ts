@@ -16,7 +16,10 @@ async function setup(page: Page, scenario = "") {
     levels: [] as string[],
     deny: 0,
     repeat: false,
+    heartbeatStatus: 200,
+    heartbeats: 0,
   };
+  await page.clock.install({ time: start });
   await page.clock.setFixedTime(start);
   if (scenario === "native") {
     await page.addInitScript(() => {
@@ -32,12 +35,19 @@ async function setup(page: Page, scenario = "") {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/profile"))
       return route.fulfill({ json: { id: 1, username: "viewer" } });
+    if (path.endsWith("/heartbeat")) {
+      state.heartbeats++;
+      return route.fulfill({
+        status: state.heartbeatStatus,
+        json: { code: "CONCURRENT_STREAM_LIMIT", limit: 1 },
+      });
+    }
     if (path.endsWith("/stream-url")) {
       state.issues++;
       if (state.deny)
         return route.fulfill({
           status: state.deny,
-          json: { error: "재생 권한이 없습니다." },
+          json: { error: "재생 권한이 없습니다.", limit: 1 },
         });
       return route.fulfill({
         json: {
@@ -203,6 +213,7 @@ for (const [status, message, issues] of [
   [401, "로그인이 필요합니다", 2],
   [403, "멤버십을 확인", 2],
   [503, "네트워크 연결", 3],
+  [409, "동시에 재생할 수 있는 1회선", 2],
 ] as const) {
   test(`재발급 ${status} 응답 후 안내하고 중단한다`, async ({ page }) => {
     const { state, expire } = await setup(page);
@@ -211,6 +222,17 @@ for (const [status, message, issues] of [
     await expect(page.getByText(message, { exact: false })).toBeVisible();
     await expect(page.locator("video")).toHaveCount(0);
     expect(state.issues).toBe(issues);
+    if (status === 409) {
+      state.deny = 0;
+      await page.getByRole("button", { name: "다시 시도" }).click();
+      await expect
+        .poll(() =>
+          page
+            .locator("video")
+            .evaluate((v: HTMLVideoElement) => v.currentTime),
+        )
+        .toBeGreaterThan(3699);
+    }
   });
 }
 
@@ -260,8 +282,8 @@ for (const nextEpisode of [true, false]) {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const request = page.waitForRequest("**/episodes/4/stream-url");
-    await page.route("**/episodes/4/stream-url", async (route) => {
+    const request = page.waitForRequest("**/episodes/4/stream-url?*");
+    await page.route("**/episodes/4/stream-url?*", async (route) => {
       await held;
       await route.fulfill({ json: { url: "/media/stale.m3u8" } });
     });
@@ -359,4 +381,53 @@ test("네이티브 경로에서 일시정지 후 만료된 URL로 재개하면 �
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
     .toBeGreaterThan(0.5);
   await expect(video).toHaveJSProperty("paused", false);
+});
+
+test("heartbeat 503은 유지하고 일시정지 뒤 재개하면 409를 안내한다", async ({
+  page,
+}) => {
+  const { state, video } = await setup(page);
+  await expect.poll(() => state.heartbeats).toBeGreaterThan(0);
+  for (const status of [503, 429, 404]) {
+    state.heartbeatStatus = status;
+    const previous = state.heartbeats;
+    await page.clock.fastForward(30000);
+    await expect.poll(() => state.heartbeats).toBeGreaterThan(previous);
+    await expect(video).toHaveJSProperty("paused", false);
+  }
+
+  await video.evaluate((v: HTMLVideoElement) => v.pause());
+  const pausedCount = state.heartbeats;
+  await page.clock.fastForward(90000);
+  expect(state.heartbeats).toBe(pausedCount);
+  state.heartbeatStatus = 409;
+  await video.evaluate((v: HTMLVideoElement) => {
+    void v.play().catch(() => {});
+  });
+  await expect(page.getByText(/동시에 재생할 수 있는 1회선/)).toBeVisible();
+  await expect(video).toHaveCount(0);
+  state.heartbeatStatus = 200;
+  await page.getByRole("button", { name: "다시 시도" }).click();
+  await expect(video).toHaveCount(1);
+});
+
+test("최초 스트림 발급 503은 데모 영상으로 전환하지 않는다", async ({
+  page,
+}) => {
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/profile"))
+      return route.fulfill({ json: { id: 1, username: "viewer" } });
+    if (path.endsWith("/stream-url"))
+      return route.fulfill({
+        status: 503,
+        json: { code: "REDIS_UNAVAILABLE" },
+      });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.goto(player);
+  await expect(
+    page.getByText(/일시적으로 서비스를 이용할 수 없습니다/),
+  ).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(0);
 });

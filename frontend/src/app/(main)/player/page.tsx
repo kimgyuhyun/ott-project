@@ -4,6 +4,9 @@ import { useSearchParams, useRouter } from "next/navigation";
 import {
   getEpisodeStreamUrl,
   PlayerApiError,
+  concurrentStreamMessage,
+  heartbeatPlayback,
+  releasePlayback,
   saveEpisodeProgress,
   getEpisodeProgress,
   getNextEpisode,
@@ -65,6 +68,9 @@ function PlayerContent() {
   }, []);
   const restoring = useRef(false);
   const resumePosition = useRef(0);
+  const retryPosition = useRef<number | null>(null);
+  const acquired = useRef(false);
+  const [retry, setRetry] = useState(0);
   const [streamUrl, setStreamUrl] = useState<string>("");
   const [animeInfo, setAnimeInfo] = useState<AnimeDetail | null>(null);
   const [episodeInfo, setEpisodeInfo] = useState<Episode | null>(null);
@@ -145,7 +151,7 @@ function PlayerContent() {
       setIsLoading(false);
     }
     return () => controller.abort();
-  }, [episodeId, animeId]);
+  }, [episodeId, animeId, retry]);
 
   // 멤버십 상태 로드: 로그인 시에만 조회. 비로그인/오류는 비구독 처리
   useEffect(() => {
@@ -378,6 +384,47 @@ function PlayerContent() {
     setShowControls(false);
   };
 
+  useEffect(() => {
+    const release = () => {
+      if (acquired.current) releasePlayback();
+    };
+    window.addEventListener("pagehide", release);
+    return () => {
+      window.removeEventListener("pagehide", release);
+      release();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!videoNode || !streamUrl || !isLoggedIn || !acquired.current) return;
+    const controller = new AbortController();
+    let pending = false;
+    const heartbeat = async () => {
+      if (videoNode.paused || pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        await heartbeatPlayback(controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof PlayerApiError && error.status === 409) {
+          retryPosition.current = videoNode.currentTime;
+          videoNode.pause();
+          setError(concurrentStreamMessage(error));
+        }
+      } finally {
+        pending = false;
+      }
+    };
+    videoNode.addEventListener("play", heartbeat);
+    if (!videoNode.paused) void heartbeat();
+    const timer = window.setInterval(heartbeat, 30000);
+    return () => {
+      controller.abort();
+      videoNode.removeEventListener("play", heartbeat);
+      window.clearInterval(timer);
+    };
+  }, [videoNode, streamUrl, isLoggedIn]);
+
   // 같은 화의 재발급은 이 연결 안에서만 처리한다. 이어보기 조회는 최초 한 번이다.
   useEffect(() => {
     if (!videoNode || !streamUrl || !episodeId) return;
@@ -400,7 +447,10 @@ function PlayerContent() {
       (value) => {
         restoring.current = value;
       },
-      setError,
+      (message, position) => {
+        retryPosition.current = position;
+        setError(message);
+      },
     );
     return () => {
       dispose();
@@ -413,9 +463,19 @@ function PlayerContent() {
 
     try {
       setIsLoading(true);
+      setError(null);
+      setStreamUrl("");
       const data = await getEpisodeStreamUrl(parseInt(episodeId), signal);
       if (signal.aborted) return;
+      acquired.current = true;
       setStreamUrl(data.url);
+      if (retryPosition.current !== null) {
+        resumePosition.current = retryPosition.current;
+        setCurrentTime(retryPosition.current);
+        retryPosition.current = null;
+        return;
+      }
+      resumePosition.current = 0;
 
       // 기존 진행률 로드 (에피소드별 독립적)
       const progress = await getEpisodeProgress(parseInt(episodeId));
@@ -445,6 +505,19 @@ function PlayerContent() {
       ) {
         setStreamUrl("");
         setError(null); // 에러 상태 초기화
+        return;
+      }
+
+      if (
+        error instanceof PlayerApiError &&
+        (error.status === 409 || error.status === 503)
+      ) {
+        setStreamUrl("");
+        setError(
+          error.status === 409
+            ? concurrentStreamMessage(error)
+            : "일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        );
         return;
       }
 
@@ -768,7 +841,7 @@ function PlayerContent() {
           <div className={styles.errorTitle}>오류가 발생했습니다</div>
           <div className={styles.errorMessage}>{error}</div>
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => setRetry((value) => value + 1)}
             className={styles.backButton}
           >
             다시 시도
