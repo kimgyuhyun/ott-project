@@ -115,7 +115,9 @@ class EmailAuthControllerTest {
         AuthLoginRequestDto login = new AuthLoginRequestDto();
         login.setEmail(EMAIL);
         login.setPassword("wrong-password");
-        controller.login(login, session, new MockHttpServletRequest(), new MockHttpServletResponse());
+        MockHttpServletRequest servletRequest = new MockHttpServletRequest();
+        servletRequest.setSession(session);
+        controller.login(login, servletRequest, new MockHttpServletResponse());
     }
 
     @Test
@@ -141,6 +143,21 @@ class EmailAuthControllerTest {
                         e.getStatusCode().value())
                 .isEqualTo(429));
 
+        verify(emailAuthService, never()).login(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("Redis 로그인 제한 조회가 실패하면 비밀번호 비교와 세션 생성을 하지 않는다")
+    void redisFailureStopsLoginBeforeCreatingSession() {
+        AuthLoginRequestDto login = new AuthLoginRequestDto();
+        login.setEmail(EMAIL);
+        login.setPassword("wrong-password");
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        given(loginAttemptService.isBlocked(EMAIL))
+                .willThrow(new org.springframework.data.redis.RedisConnectionFailureException("offline"));
+        assertThatThrownBy(() -> controller.login(login, request, new MockHttpServletResponse()))
+                .isInstanceOf(org.springframework.data.redis.RedisConnectionFailureException.class);
+        assertThat(request.getSession(false)).isNull();
         verify(emailAuthService, never()).login(anyString(), anyString());
     }
 }

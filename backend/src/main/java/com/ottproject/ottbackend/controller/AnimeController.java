@@ -4,6 +4,7 @@ import com.ottproject.ottbackend.dto.AnimeDetailDto;
 import com.ottproject.ottbackend.dto.AnimeListDto;
 import com.ottproject.ottbackend.dto.PagedResponse;
 import com.ottproject.ottbackend.enums.AnimeStatus;
+import com.ottproject.ottbackend.exception.RedisUnavailable;
 import com.ottproject.ottbackend.service.AnimeCacheService;
 import com.ottproject.ottbackend.service.AnimeQueryService;
 import com.ottproject.ottbackend.service.FavoriteAnimeService;
@@ -15,6 +16,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.servlet.http.HttpSession;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.web.bind.annotation.*;
@@ -29,6 +32,7 @@ import org.springframework.web.bind.annotation.*;
  * - GET /api/anime: 목록 조회(필터/정렬/페이지)
  * - GET /api/anime/{aniId}: 상세 조회(로그인 시 isFavorited 포함)
  */
+@Slf4j
 @RequiredArgsConstructor
 @RestController
 @RequestMapping("/api/anime")
@@ -154,7 +158,16 @@ public class AnimeController {
         ZSetOperations<String, Object> zset = redisTemplate.opsForZSet();
         // 상한 강제. limit 이 Redis ZSet 범위의 끝 인덱스로 그대로 들어간다
         int safeLimit = com.ottproject.ottbackend.util.PageLimitUtil.clampSize(limit);
-        var tuples = zset.reverseRangeWithScores("trend:24h", 0, Math.max(0, safeLimit - 1));
+        java.util.Set<ZSetOperations.TypedTuple<Object>> tuples;
+        try {
+            tuples = zset.reverseRangeWithScores("trend:24h", 0, Math.max(0, safeLimit - 1));
+        } catch (DataAccessException ex) {
+            if (!RedisUnavailable.isUnavailable(ex)) {
+                throw ex;
+            }
+            log.error("Redis 장애로 실시간 트렌딩을 조회할 수 없습니다.", ex);
+            return List.of();
+        }
         if (tuples == null || tuples.isEmpty()) {
             return List.of();
         }

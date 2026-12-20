@@ -10,6 +10,7 @@ import com.ottproject.ottbackend.dto.AnimeDetailDto;
 import com.ottproject.ottbackend.service.AnimeCacheService;
 import com.ottproject.ottbackend.service.FavoriteAnimeService;
 import com.ottproject.ottbackend.util.SecurityUtil;
+import io.lettuce.core.RedisCommandTimeoutException;
 import jakarta.servlet.http.HttpSession;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 
 /**
  * AnimeController.detail 단위 테스트
@@ -40,6 +44,21 @@ class AnimeControllerTest {
 
     @Mock
     private HttpSession session;
+
+    @Mock
+    private RedisTemplate<String, Object> redisTemplate;
+
+    @Mock
+    private ZSetOperations<String, Object> zset;
+
+    @Test
+    @DisplayName("Redis 응답 시간 초과 시 실시간 트렌딩은 빈 목록을 반환한다")
+    void trendingFallsBackOnRedisTimeout() {
+        given(redisTemplate.opsForZSet()).willReturn(zset);
+        given(zset.reverseRangeWithScores("trend:24h", 0, 9))
+                .willThrow(new QueryTimeoutException("timeout", new RedisCommandTimeoutException("timeout")));
+        assertThat(controller.getTrending24h(10)).isEmpty();
+    }
 
     @InjectMocks
     private AnimeController controller;

@@ -150,7 +150,6 @@ public class EmailAuthController {
     @PostMapping("/login") // POST 요청을 처리하는 엔드포인트 /api/auth/login
     public ResponseEntity<UserResponseDto> login(
             @Valid @RequestBody AuthLoginRequestDto requestDto,
-            HttpSession session,
             HttpServletRequest request,
             HttpServletResponse response) {
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
@@ -160,7 +159,7 @@ public class EmailAuthController {
         // 파라미터에 넣어주는 표시임
         // requestDto 파라미터에 위에 설명한 2개의 에너테이션을 부여하고 AuthLoginRequestDto 타입을 지정해줌
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
-        // 스프링이 자동으로 세션을 찾아서 주입해줌 그게 session 파라미터에 할당됨
+        // 요청의 세션은 로그인 제한 확인을 마친 뒤 필요한 시점에 가져온다.
         // 정확히 쿠키에서 세션 ID를 읽어서 -> 서버에서 저장된 세션을 찾아서 -> HttpSession 객체로 주입해줌
         // 그니까 프론트에서 보내준 쿠키에서 세션 ID를 읽고 그걸로 서버에 저장된 세션을 찾아서 HttpSession 객체로 주입해준다는거임
         // 세션은 브라우저에서 웹서버에 연결될때 자동으로 생성되고 연결이 끊기지 않는한 유지
@@ -171,7 +170,11 @@ public class EmailAuthController {
 
         // 로그인 시도 전 잠금 확인: 실패 횟수가 임계치를 넘어 잠긴 계정이면 즉시 거부(무차별 대입 방어)
         if (loginAttemptService.isBlocked(requestDto.getEmail())) {
-            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, session.getId());
+            throw accountLocked(
+                    requestDto.getEmail(),
+                    clientIp,
+                    userAgent,
+                    request.getSession().getId());
         }
 
         // Turnstile(사람 확인): 직전 로그인 실패가 임계치 이상이면 토큰 검증을 요구한다.
@@ -185,7 +188,11 @@ public class EmailAuthController {
         // 비밀번호를 비교하기 전에 시도를 센다. 위의 잠금 확인은 읽기만 해서, 동시에 들어온 요청을 모두 통과시킨다.
         // 사람 확인 뒤에 세야 봇이 토큰 없이 요청만 보내 남의 계정을 잠그지 못한다.
         if (!loginAttemptService.tryAcquireAttempt(requestDto.getEmail())) {
-            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, session.getId());
+            throw accountLocked(
+                    requestDto.getEmail(),
+                    clientIp,
+                    userAgent,
+                    request.getSession().getId());
         }
 
         UserResponseDto responseDto;
@@ -201,7 +208,7 @@ public class EmailAuthController {
                     requestDto.getEmail(),
                     clientIp,
                     userAgent,
-                    session.getId(),
+                    request.getSession().getId(),
                     ex.getMessage());
             throw ex;
         }
@@ -209,6 +216,8 @@ public class EmailAuthController {
         // 세션 고정(Session Fixation) 방어: 로그인 성공 시점에 세션 ID 를 새로 발급한다.
         // 수동 로그인 흐름은 Spring Security 표준 인증(formLogin)을 거치지 않아 자동 세션 회전이 적용되지 않으므로,
         // 공격자가 미리 심어둔 세션 ID 가 인증 후에도 그대로 유지되는 것을 막기 위해 명시적으로 회전시킨다.
+        // Redis 로그인 제한 확인이 끝난 뒤 세션을 생성한다. 장애 시 빈 세션 저장을 시도하지 않는다.
+        HttpSession session = request.getSession();
         request.changeSessionId();
         session.setAttribute("userEmail", requestDto.getEmail());
         // 이후 요청에서 사용자 조회를 생략하기 위해 식별자와 권한을 세션에 함께 보관한다.

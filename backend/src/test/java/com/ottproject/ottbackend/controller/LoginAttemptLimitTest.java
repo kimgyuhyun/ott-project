@@ -129,7 +129,9 @@ class LoginAttemptLimitTest {
         request.setEmail(EMAIL);
         request.setPassword(WRONG_PASSWORD);
         request.setTurnstileToken("solved-token");
-        controller.login(request, new MockHttpSession(), new MockHttpServletRequest(), new MockHttpServletResponse());
+        MockHttpServletRequest servletRequest = new MockHttpServletRequest();
+        servletRequest.setSession(new MockHttpSession());
+        controller.login(request, servletRequest, new MockHttpServletResponse());
     }
 
     @Test

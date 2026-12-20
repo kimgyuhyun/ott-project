@@ -164,6 +164,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleAny(Exception ex, HttpServletRequest request) {
         String path = pathOf(request);
+        if (RedisUnavailable.isUnavailable(ex)) {
+            log.error("Redis 장애 at {}", path, ex);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.RETRY_AFTER, "1")
+                    .body(ApiError.builder()
+                            .code("REDIS_UNAVAILABLE")
+                            .message("일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+                            .build());
+        }
         // 스프링이 요청 단계에서 던지는 오류(없는 메서드 405, 지원하지 않는 형식 415, 없는 경로 404 등)는
         // 상태 코드와 응답 헤더(405 의 Allow 등)를 예외가 직접 들고 있다. 이것까지 500 으로 바꾸면
         // 클라이언트 실수가 서버 결함처럼 보이고 ERROR 로그가 쌓인다. 5xx 를 뜻하는 것은 아래로 내려보낸다.
