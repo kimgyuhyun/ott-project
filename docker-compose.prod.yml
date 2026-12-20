@@ -225,45 +225,32 @@ services:
     # env_file 을 두지 않는다. 비밀번호는 아래 command 의 ${REDIS_PASSWORD} 를 compose 가
     # 기동 전에 프로젝트 .env 에서 채운다 — 컨테이너 환경변수로는 쓰지 않는다.
     # [SECURITY 2026-07-18] requirepass 인증. base 의 command 는 배열이라 오버라이드가
-    # 통째로 대체하므로 기존 --save ""/--appendonly no 플래그를 함께 유지한다.
+    # 통째로 대체하므로 RDB 비활성화와 AOF 설정을 이곳에 함께 둔다.
     # [SECURITY 2026-09-04] ${REDIS_PASSWORD:?} 로 필수화. 이전 :- 폴백은 .env 가 없거나 값이
     # 비면 --requirepass "" 로 조용히 무인증 기동했다. 이제는 기동이 실패해 즉시 드러난다.
     # Spring 은 application-prod.yml 의 REDIS_PASSWORD 로 접속.
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}"]
-    # [SECURITY 2026-07-31] 아래 하드닝은 app/frontend 에만 걸려 있었다(PLATFORM 2절은
-    # "모든 컨테이너"를 요구). cap_add 는 추측이 아니라 각 이미지의 실제 entrypoint 를
-    # 읽고 필요한 것만 되돌린 것이다.
-    #
-    # redis:7-alpine entrypoint (/usr/local/bin/docker-entrypoint.sh):
-    #   find . \! -user redis -exec chown redis '{}' +   → CHOWN
-    #   exec gosu redis "$0" "$@"                        → SETUID, SETGID
-    # 그 외에는 없다. 포트 6379 는 1024 이상이라 NET_BIND_SERVICE 불필요.
-    # no-new-privileges 와 gosu 는 충돌하지 않는다 — gosu 는 setuid 바이너리가 아니라
-    # setuid(2) 를 직접 호출해 권한을 "내리기"만 하므로 NNP 의 금지 대상이 아니다.
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}"]
+    # AOF 디렉터리의 모드는 0700 이다. root 로 시작하면 CHOWN·SETUID·SETGID 만으로는
+    # entrypoint 의 find 가 기존 appendonlydir 에 진입하지 못해 재시작이 실패한다.
+    # 이미지의 /data 소유자(redis 999:1000)로 직접 실행하여 root entrypoint 를 피한다.
+    user: "999:1000"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - SETUID
-      - SETGID
     # [SECURITY 2026-08-30] read_only. docker diff(2주 기동분)에 쓰기 레이어 내용은
     # /tmp/k.txt 하나뿐이었다 — 누가 세션 키를 덤프해 둔 38KB 파일이다(root 소유, 8/12).
     # 프로덕션 컨테이너 안에서 손으로 작업한 흔적이고, read_only 가 이런 것을 막는다.
     #
-    # /data 는 tmpfs 로 열지 않는다. 영속화가 꺼져 있어(--save "" --appendonly no) redis 가
-    # 여기 쓸 일이 없고, 실측상 비어 있다. 열지 않는 쪽이 "영속화를 쓰지 않는다"는 결정을
-    # 설정으로 강제한다. entrypoint 의 `find . \! -user redis -exec chown` 도 문제가 없다 —
-    # /data 가 이미 redis 소유(999:1000)라 대상이 하나도 없다.
-    # 주의: 이 상태에서 손으로 BGSAVE 를 돌리면 실패한다. 그게 의도다.
+    # AOF 는 /data 의 이름 있는 볼륨에 저장한다. read_only 로 루트 파일시스템을 보호하면서
+    # Redis 가 세션·락·미반영 진행률을 재시작 뒤에도 복원할 수 있게 한다.
     read_only: true
     tmpfs:
       - /tmp:noexec,nosuid,nodev,size=16m
-    # 현재 3.4MB. 영속화가 꺼져 있고(--save "" --appendonly no) 진행률 write-back 버퍼는
-    # 10초마다 비워진다. 512m 은 현재의 150배로, 사실상 폭주 감지용 천장이다.
-    # 주의: redis 자체 maxmemory 는 걸지 않는다. 지금 이 안에 아직 DB 로 안 내려간 시청
-    # 진행률이 들어 있어서, evict 가 곧 데이터 유실이다. 컨테이너 상한만으로 봉쇄한다.
+    volumes:
+      - redis_data:/data
+    # 세션·락·미반영 진행률을 제거할 수 없으므로 noeviction 으로 쓰기를 거부한다.
+    # maxmemory 256mb 와 컨테이너 512m 사이에 AOF 재작성 및 버퍼용 여유를 둔다.
     mem_limit: 512m
     cpus: 1.0   # 명령 처리는 단일 스레드라 1.0 이면 충분
 
@@ -459,6 +446,7 @@ services:
     cpus: 1.5
 
 volumes:
+  redis_data:
   certbot-etc:
     external: true
     name: certbot-etc
