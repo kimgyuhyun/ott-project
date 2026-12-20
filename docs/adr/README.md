@@ -23,6 +23,7 @@
 | [0013](0013-migrate-outside-app.md) | DB 마이그레이션은 앱이 아니라 일회성 migrate 컨테이너가 한다 | 채택 | 실측 (앱·redis·frontend 에 슈퍼유저 비밀번호) |
 | [0014](0014-web-tier-split.md) | 백엔드를 frontend 와 다른 망(web-api)에 두고 nginx 만 양쪽에 붙인다 | 채택 | 실측 (frontend → actuator 6/6 응답) |
 | [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 채택 | 만료 재현과 대안 비교 |
+| [0016](0016-redis-aof-recovery.md) | 단일 Redis에 AOF를 적용하고 장애 응답과 복구 시간을 제한한다 | 채택 | 장애 전후 1,260건 및 데이터 복구 실측 |
 
 ## 아직 안 쓴 후보
 
