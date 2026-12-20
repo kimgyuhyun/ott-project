@@ -1,0 +1,136 @@
+rule_files: [rules/alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: 정상 및 순차 교체
+    interval: 15s
+    input_series:
+      - series: 'up{job="ott-backend",instance="ott-app:8090",project="ott"}'
+        values: '1x4 0 0 1x7'
+      - series: 'up{job="ott-backend",instance="ott-app-2:8090",project="ott"}'
+        values: '1x7 0 0 1x4'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 135s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 135s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 195s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 195s
+        alertname: BackendAllDown
+        exp_alerts: []
+  - name: 부분 장애에서 전체 장애로 전환 후 순차 복구
+    interval: 15s
+    input_series:
+      - series: 'up{job="ott-backend",instance="ott-app:8090",project="ott"}'
+        values: '0x7 1x9'
+      - series: 'up{job="ott-backend",instance="ott-app-2:8090",project="ott"}'
+        values: '1x4 0x7 1x4'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: BackendInstanceDown
+        exp_alerts:
+          - exp_labels: {job: ott-backend, instance: "ott-app:8090", severity: warning}
+            exp_annotations:
+              summary: '백엔드 수집 중단 — ott-app:8090'
+              description: '나머지 한 대는 수집 중이다. 배포 상태와 Prometheus 타깃 오류를 확인한다.'
+      - eval_time: 60s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: BackendAllDown
+        exp_alerts:
+          - exp_labels: {job: ott-backend, severity: critical}
+            exp_annotations:
+              summary: '백엔드 두 대 모두 수집 중단'
+              description: 'Prometheus 타깃과 네트워크, 서비스 접근성을 즉시 확인한다.'
+      - eval_time: 120s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 120s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 180s
+        alertname: BackendInstanceDown
+        exp_alerts:
+          - exp_labels: {job: ott-backend, instance: "ott-app-2:8090", severity: warning}
+            exp_annotations:
+              summary: '백엔드 수집 중단 — ott-app-2:8090'
+              description: '나머지 한 대는 수집 중이다. 배포 상태와 Prometheus 타깃 오류를 확인한다.'
+      - eval_time: 180s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 195s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 195s
+        alertname: BackendAllDown
+        exp_alerts: []
+  - name: 한 타깃 누락 후 양쪽 누락
+    interval: 15s
+    input_series:
+      - series: 'up{job="ott-backend",instance="ott-app-2:8090",project="ott"}'
+        values: '1x4 stale'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: BackendInstanceDown
+        exp_alerts:
+          - exp_labels: {job: ott-backend, instance: "ott-app:8090", severity: warning}
+            exp_annotations:
+              summary: '백엔드 수집 중단 — ott-app:8090'
+              description: '나머지 한 대는 수집 중이다. 배포 상태와 Prometheus 타깃 오류를 확인한다.'
+      - eval_time: 60s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: BackendAllDown
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: BackendInstanceDown
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: BackendAllDown
+        exp_alerts:
+          - exp_labels: {job: ott-backend, severity: critical}
+            exp_annotations:
+              summary: '백엔드 두 대 모두 수집 중단'
+              description: 'Prometheus 타깃과 네트워크, 서비스 접근성을 즉시 확인한다.'

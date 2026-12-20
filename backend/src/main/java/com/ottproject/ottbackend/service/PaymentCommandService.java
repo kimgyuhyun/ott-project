@@ -119,7 +119,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
 
         // 2. 페이로드 파싱
         PaymentWebhookEventDto event = parseWebhookPayload(rawBody);
-        log.info("웹훅 이벤트 파싱 완료 - merchant_uid: {}, status: {}", event.providerSessionId, event.status);
+        log.info(
+                "웹훅 이벤트 파싱 완료 - merchant_uid: {}, status: {}",
+                logPaymentReference(event.providerSessionId),
+                event.status);
 
         // 3. 데이터 검증
         validateWebhookData(event);
@@ -128,7 +131,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         //       재검증·플랜 변경을 전담한다. 웹훅이 여기서 확정하면 markSucceededAndProvision이 '새 구독'을
         //       중복 생성하고, 클라 확정과 레이스(이미 처리된 결제)를 일으키므로 확인만 하고 무시한다(멱등, 200 OK).
         if (event.providerSessionId != null && event.providerSessionId.startsWith("proration_")) {
-            log.info("차액 결제 웹훅 수신 - 전용 확정 경로가 처리하므로 스킵합니다. merchant_uid: {}", event.providerSessionId);
+            log.info(
+                    "차액 결제 웹훅 수신 - 전용 확정 경로가 처리하므로 스킵합니다. merchant_uid: {}",
+                    logPaymentReference(event.providerSessionId));
             return;
         }
 
@@ -137,7 +142,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             // merchant_uid로 기대 금액 조회
             Payment paymentForVerify = paymentQueryMapper.findByProviderSessionId(event.providerSessionId);
             if (paymentForVerify == null) {
-                log.error("재검증을 위한 결제 조회 실패 - merchant_uid: {}", event.providerSessionId);
+                log.error("재검증을 위한 결제 조회 실패 - merchant_uid: {}", logPaymentReference(event.providerSessionId));
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "결제를 찾을 수 없습니다");
             }
             long expectedAmount = (paymentForVerify.getPrice() != null
@@ -149,17 +154,17 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                         paymentGateway.verifyPayment(event.providerPaymentId, event.providerSessionId, expectedAmount);
             } catch (Exception ex) {
                 log.error(
-                        "API 선재검증 중 예외 - imp_uid: {}, merchant_uid: {}",
-                        event.providerPaymentId,
-                        event.providerSessionId,
-                        ex);
+                        "API 선재검증 중 예외 - imp_uid: {}, merchant_uid: {}, error: {}",
+                        logPaymentReference(event.providerPaymentId),
+                        logPaymentReference(event.providerSessionId),
+                        ex.getClass().getSimpleName());
                 isValid = false;
             }
             if (!isValid) {
                 log.error(
                         "API 선재검증 실패 - imp_uid: {}, merchant_uid: {}",
-                        event.providerPaymentId,
-                        event.providerSessionId);
+                        logPaymentReference(event.providerPaymentId),
+                        logPaymentReference(event.providerSessionId));
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "웹훅 재검증 실패");
             }
         } else if (event.status == PaymentStatus.FAILED || event.status == PaymentStatus.CANCELED) {
@@ -169,7 +174,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // 5. 결제 이벤트 처리(모든 전이는 위 선재검증 통과 후 진행)
         processPaymentEvent(event);
 
-        log.info("웹훅 처리 완료 - merchant_uid: {}", event.providerSessionId);
+        log.info("웹훅 처리 완료 - merchant_uid: {}", logPaymentReference(event.providerSessionId));
     }
 
     /**
@@ -204,7 +209,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (!r.found || toPaymentStatus(r.status) != event.status) {
             log.error(
                     "웹훅 재검증 실패 - merchant_uid: {}, 웹훅 주장: {}, 아임포트 실제: {}",
-                    event.providerSessionId,
+                    logPaymentReference(event.providerSessionId),
                     event.status,
                     r.status);
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "웹훅 재검증 실패");
@@ -218,7 +223,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // merchant_uid로 결제 조회
         Payment payment = paymentQueryMapper.findByProviderSessionId(event.providerSessionId);
         if (payment == null) {
-            log.error("결제를 찾을 수 없음 - merchant_uid: {}", event.providerSessionId);
+            log.error("결제를 찾을 수 없음 - merchant_uid: {}", logPaymentReference(event.providerSessionId));
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "결제를 찾을 수 없습니다");
         }
 
@@ -239,7 +244,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 handlePaymentRefund(payment, event);
                 break;
             case PENDING:
-                log.info("웹훅 사전 상태(PENDING) 수신 - merchant_uid: {}", event.providerSessionId);
+                log.info("웹훅 사전 상태(PENDING) 수신 - merchant_uid: {}", logPaymentReference(event.providerSessionId));
                 return;
             default:
                 log.error("지원하지 않는 웹훅 상태 - status: {}", event.status);
@@ -494,7 +499,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 paymentService 입니다.");
         }
 
-        log.info("결제 서비스 매핑 - input: {}, mapped: {}", req.paymentService, mappedPg);
+        log.info("결제 서비스 매핑 - mapped: {}", mappedPg);
         // 이미 이용 중인 멤버십이 있으면 결제창을 열지 않는다(#193 정책: 구독 중 재결제는 막는다).
         // 예전에는 검사가 없어 다른 탭이나 재방문으로 한 번 더 결제하면 의도하지 않은 기간 연장 결제가 됐다.
         // 플랜 변경은 차액 결제 경로(ProrationPaymentService)로 간다. 이 검사보다 먼저 결제창을 연 탭이
@@ -779,7 +784,11 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         } catch (ResponseStatusException e) {
             throw e; // 이미 상태/사유가 있는 예외는 그대로 전파(markSucceededAndProvision 과 같은 처리)
         } catch (Exception e) {
-            log.error("환불 실패 - paymentId: {}, imp_uid: {}", paymentId, target.providerPaymentId(), e);
+            log.error(
+                    "환불 실패 - paymentId: {}, imp_uid: {}, error: {}",
+                    paymentId,
+                    logPaymentReference(target.providerPaymentId()),
+                    e.getClass().getSimpleName());
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR, "환불 처리 중 오류가 발생했습니다: " + e.getMessage());
         }
@@ -878,7 +887,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                     log.info("환불로 인한 멤버십 구독 해지 - userId: {}, subscriptionId: {}", ownerId, sub.getId());
                 });
 
-        log.info("환불 성공 - paymentId: {}, imp_uid: {}", payment.getId(), payment.getProviderPaymentId());
+        log.info(
+                "환불 성공 - paymentId: {}, imp_uid: {}",
+                payment.getId(),
+                logPaymentReference(payment.getProviderPaymentId()));
     }
 
     /**
@@ -914,7 +926,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     public boolean reconcileRefundClaim(String refundKeyValue) {
         Long paymentId = paymentIdFromRefundKey(refundKeyValue);
         if (paymentId == null) {
-            log.warn("환불 선점 대사 건너뜀 - 키 형식 불일치: {}", refundKeyValue);
+            log.warn("환불 선점 대사 건너뜀 - 키 형식 불일치");
             return false;
         }
         RefundTarget target = self.loadRefundTarget(paymentId); // 1단계: 역조회에 필요한 값만 뽑는다
@@ -930,17 +942,26 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 // 상태로 남기지 않고 행을 지우는 이유: key_value 유니크 제약과 claimRefund 의 빠른 경로가
                 // 상태를 보지 않으므로, 행이 남아 있으면 어떤 상태값이든 재환불이 그대로 막힌다.
                 self.releaseRefundClaim(refundKeyValue);
-                log.info("환불 선점 해제 - paymentId: {}, imp_uid: {}", paymentId, target.providerPaymentId());
+                log.info(
+                        "환불 선점 해제 - paymentId: {}, imp_uid: {}",
+                        paymentId,
+                        logPaymentReference(target.providerPaymentId()));
                 return true;
             }
             case REFUNDED -> {
                 // 환불은 실제로 나갔는데 확정만 못 했다 → 정상 3단계와 같은 후처리로 수렴시킨다.
                 self.confirmRefunded(paymentId, target.amount(), LocalDateTime.now());
-                log.info("환불 선점 확정 - paymentId: {}, imp_uid: {}", paymentId, target.providerPaymentId());
+                log.info(
+                        "환불 선점 확정 - paymentId: {}, imp_uid: {}",
+                        paymentId,
+                        logPaymentReference(target.providerPaymentId()));
                 return true;
             }
             default -> {
-                log.warn("환불 선점 판정 불가 - 선점 유지, paymentId: {}, imp_uid: {}", paymentId, target.providerPaymentId());
+                log.warn(
+                        "환불 선점 판정 불가 - 선점 유지, paymentId: {}, imp_uid: {}",
+                        paymentId,
+                        logPaymentReference(target.providerPaymentId()));
                 return false;
             }
         }
@@ -1005,7 +1026,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // 상태·결제시각·완료시각·외부 결제 ID 를 한 번에 확정(영수증은 있을 때만 갱신 — 클라 경로는 null일 수 있음)
         payment.applyGatewaySuccess(providerPaymentId, receiptUrl, paidAt);
         paymentRepository.save(payment); // 저장
-        log.info("결제 SUCCEEDED 확정 - paymentId: {}, imp_uid: {}", payment.getId(), providerPaymentId);
+        log.info(
+                "결제 SUCCEEDED 확정 - paymentId: {}, imp_uid: {}",
+                payment.getId(),
+                logPaymentReference(providerPaymentId));
 
         // 저장 결제수단은 여기서 만들지 않는다. 빌링키 발급 여부를 게이트웨이에 물어봐야 알 수 있는데
         // 그건 외부 HTTP 라서 이 트랜잭션 안에 들어올 수 없다(4절). 호출자가 확정 직후에
@@ -1027,7 +1051,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         } catch (ResponseStatusException e) {
             throw e; // 이미 상태/사유가 있는 예외는 그대로 전파
         } catch (Exception e) {
-            log.error("멤버십 구독 생성 실패 - paymentId: {}", payment.getId(), e);
+            log.error(
+                    "멤버십 구독 생성 실패 - paymentId: {}, error: {}",
+                    payment.getId(),
+                    e.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "멤버십 구독 생성 실패: " + e.getMessage(), e);
         }
 
@@ -1055,7 +1082,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             log.info("아웃박스 적재 완료 - eventId: {}, paymentId: {}", evt.getEventId(), payment.getId());
         } catch (Exception e) {
             // 아웃박스 적재는 결제 확정과 원자적이어야 한다(부수효과 유실 방지). 실패 시 함께 롤백 → 웹훅/배치 경로에서 재적재된다.
-            log.error("아웃박스 이벤트 적재 실패 - paymentId: {}", payment.getId(), e);
+            log.error(
+                    "아웃박스 이벤트 적재 실패 - paymentId: {}, error: {}",
+                    payment.getId(),
+                    e.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
         }
     }
@@ -1289,7 +1319,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             case PAID:
                 long expected = (payment.getPrice() != null ? payment.getPrice().getAmount() : 0L); // 서버 확정 금액(테스트 1원)
                 if (r.amount != expected) {
-                    log.warn("대사 금액 불일치 - paymentId: {}, expected: {}, actual: {}", paymentId, expected, r.amount);
+                    log.warn("대사 금액 불일치 - paymentId: {}", paymentId);
                     return ReconcileOutcome.INCONCLUSIVE; // 금액 불일치는 자동 확정하지 않는다(사람이 봐야 하므로 판정 불가로 올린다)
                 }
                 markSucceededAndProvision(payment, r.providerPaymentId, r.receiptUrl, now); // 공통 확정 로직으로 수렴
@@ -1309,5 +1339,14 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                         ? ReconcileOutcome.UNSETTLED
                         : ReconcileOutcome.INCONCLUSIVE;
         }
+    }
+
+    // 웹훅 본문의 임의 문자열은 기록하지 않고 주문·거래 번호 형식만 남긴다.
+    private static String logPaymentReference(String value) {
+        return value != null
+                        && value.matches(
+                                "order_[0-9]{13}|proration_[0-9a-f]{30}|rebill_[0-9]+_[0-9]{8}_[0-9]+_[0-9]+|imp_[0-9]{1,20}")
+                ? value
+                : "[redacted]";
     }
 }

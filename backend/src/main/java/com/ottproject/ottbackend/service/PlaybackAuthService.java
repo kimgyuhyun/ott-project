@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * 배포 메모
  * - 영상은 R2 의 실제 다화질 HLS 이고, Cloudflare Worker 엣지가 이 서명을
- *   실제로 검증한다. 여기서는 master.m3u8 하나만 서명(TTL 6h)하고, 하위
+ *   실제로 검증한다. 여기서는 master.m3u8 하나만 서명(TTL 1시간)하고, 하위
  *   재생목록·세그먼트는 Worker 가 응답을 되쓰며 캐스케이드로 서명한다.
  * - 접근 제어는 canStream(발급 게이트) + Worker(엣지 서명 검증) 2단.
  *   R2 공개 접근은 꺼서 Worker 가 유일한 경로다.
@@ -90,9 +90,8 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
         // 허용된 사용자는 동일한 다화질 HLS 사다리를 그대로 받는다.
         String uriPath = absolute.replaceFirst("https?://[^/]+", ""); // 도메인 제거해 path 추출
 
-        // TTL 6시간: 엣지 캐스케이드가 master 만료값을 하위 세그먼트까지 공유하므로,
-        // 최장 콘텐츠 재생 + 일시정지/탐색 여유를 덮어야 세션 중간에 403 이 안 난다.
-        long expires = HlsSignedUrlUtil.defaultExpiryFromNowSeconds(6 * 3600);
+        // 하위 URI도 같은 시각에 만료된다. 이후 플레이어가 권한을 다시 확인받고 master를 갱신한다.
+        long expires = HlsSignedUrlUtil.defaultExpiryFromNowSeconds(3600);
         String secret = System.getProperty("secure.link.secret", System.getenv().get("SECURE_LINK_SECRET")); // 시크릿 로드
         if (secret == null || secret.isBlank()) {
             throw new IllegalStateException("SECURE_LINK_SECRET is not configured"); // 시크릿 미설정 시 서명 위조 방지를 위해 즉시 실패
