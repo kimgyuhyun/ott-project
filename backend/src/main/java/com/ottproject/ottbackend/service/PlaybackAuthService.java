@@ -3,6 +3,7 @@ package com.ottproject.ottbackend.service;
 import com.ottproject.ottbackend.mybatis.EpisodeMapper;
 import com.ottproject.ottbackend.repository.UserRepository;
 import com.ottproject.ottbackend.util.HlsSignedUrlUtil;
+import java.net.URI;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
@@ -13,12 +14,12 @@ import org.springframework.transaction.annotation.Transactional;
  * PlaybackAuthService
  *
  * 큰 흐름
- * - 재생 권한 검사와 secure_link 서명 URL 생성을 제공한다.
+ * - 재생 권한 검사와 HMAC-SHA256 서명 URL 생성을 제공한다.
  * - 1~3화 무료, 4화 이상 멤버십 필요 규칙을 적용한다.
  *
  * 메서드 개요
  * - canStream: 에피소드 재생 권한 여부 판단
- * - buildSignedStreamUrl: master.m3u8 에 서명(e/st) 부착 후 URL 반환
+ * - buildSignedStreamUrl: master.m3u8 에 서명(e/sig) 부착 후 URL 반환
  *
  * 배포 메모
  * - 영상은 R2 의 실제 다화질 HLS 이고, Cloudflare Worker 엣지가 이 서명을
@@ -72,7 +73,7 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
     }
 
     /**
-     * Nginx secure_link 기반 m3u8 서명 URL 생성
+     * HMAC-SHA256 기반 m3u8 서명 URL 생성
      */
     @Transactional(readOnly = true)
     public String buildSignedStreamUrl(Long userId, Long episodeId) { // 서명URL 생성
@@ -88,7 +89,7 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
 
         // 화질 티어링 없음: 접근은 canStream 게이트로 허용/차단만 하고,
         // 허용된 사용자는 동일한 다화질 HLS 사다리를 그대로 받는다.
-        String uriPath = absolute.replaceFirst("https?://[^/]+", ""); // 도메인 제거해 path 추출
+        String uriPath = URI.create(absolute).getRawPath(); // 도메인 제거해 path 추출
 
         // 하위 URI도 같은 시각에 만료된다. 이후 플레이어가 권한을 다시 확인받고 master를 갱신한다.
         long expires = HlsSignedUrlUtil.defaultExpiryFromNowSeconds(3600);
@@ -96,9 +97,9 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
         if (secret == null || secret.isBlank()) {
             throw new IllegalStateException("SECURE_LINK_SECRET is not configured"); // 시크릿 미설정 시 서명 위조 방지를 위해 즉시 실패
         }
-        String st = HlsSignedUrlUtil.generateSignature(uriPath, expires, secret); // 마스터 진입 서명(하위 세그먼트는 엣지가 캐스케이드 서명)
+        String sig = HlsSignedUrlUtil.generateSignature(uriPath, expires, secret); // 마스터 진입 서명(하위 세그먼트는 엣지가 캐스케이드 서명)
 
         String join = absolute.contains("?") ? "&" : "?"; // 쿼리 구분자
-        return absolute + join + "e=" + expires + "&st=" + st; // 최종 URL 반환
+        return absolute + join + "e=" + expires + "&sig=" + sig; // 최종 URL 반환
     }
 }

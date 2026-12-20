@@ -26,6 +26,8 @@
 | [0016](0016-redis-aof-recovery.md) | 단일 Redis에 AOF를 적용하고 장애 응답과 복구 시간을 제한한다 | 채택 | 장애 전후 1,260건 및 데이터 복구 실측 |
 | [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 채택 | 동시 요청 20건에서 허용 20 → 4 (5회) |
 
+| [0018](0018-hls-hmac-signature.md) | HLS 서명을 HMAC-SHA256으로 전환한다 | 채택 | 고정 벡터와 로컬 처리시간 비교 |
+
 ## 아직 안 쓴 후보
 
 - CSP 를 nginx 가 아니라 프론트엔드 한 곳에서만 내려주는 결정

@@ -375,6 +375,8 @@ jobs:
           docker exec -i ott-e2e-postgres psql -U e2e -d ott_e2e -v pw="$E2E_PASSWORD" -f - \
             < frontend/e2e/seed-e2e-user.sql
 
+      - name: Test HLS Worker
+        run: node --test edge/hls-worker/test/*.test.mjs
       - name: Install frontend dependencies
         run: |
           cd frontend

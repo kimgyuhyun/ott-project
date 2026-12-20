@@ -15,7 +15,7 @@ security.md 와 같은 원칙을 따른다 — 비밀값, 실제 호스트, 우�
 브라우저 ──① 재생 요청──▶ 백엔드 (PlaybackAuthService)
                               │ canStream: 무료화수 / 멤버십 판정
                               ▼
-         ◀─② master.m3u8 서명 URL (e·st 부착)
+         ◀─② master.m3u8 서명 URL (e·sig 부착)
             │
             └──③ 서명 URL──▶ Cloudflare Worker (edge/hls-worker)
                                 │ 만료·서명 검증 → 실패 시 403
@@ -28,7 +28,7 @@ security.md 와 같은 원칙을 따른다 — 비밀값, 실제 호스트, 우�
 - **① 발급 게이트** — `PlaybackAuthService.canStream` 이 로그인·공개여부·화수·멤버십을 보고
   서명 URL을 줄지 말지 결정한다. 여기서 막히면 서명 자체가 안 나온다.
 - **② 서명 대상은 `master.m3u8` 하나뿐** — 백엔드는 진입점만 서명한다
-  (`HlsSignedUrlUtil`, URL-safe base64 무패딩).
+  (`HlsSignedUrlUtil`, HMAC-SHA256, URL-safe base64 무패딩).
 - **③ 엣지 검증** — Worker 가 만료와 서명을 검증한다. 백엔드가 아니라 엣지에서 거르므로
   위조·만료 요청은 오리진에 닿지도 않는다.
 - **④ 캐스케이드 서명** — 응답이 재생목록이면 Worker 가 본문의 하위 URI(자식 재생목록·세그먼트)에
@@ -45,7 +45,7 @@ security.md 와 같은 원칙을 따른다 — 비밀값, 실제 호스트, 우�
 | 경로 프리픽스 단위 서명 | 한 번 새면 그 아래 전부 열림. 만료 단위가 거칠어짐 |
 
 캐스케이드는 백엔드 왕복을 **master 발급당 1회**로 줄이면서 세그먼트 단위 서명을 유지한다. 대신 서명 로직이
-백엔드와 Worker 두 곳에 존재하므로, **서명 포맷이나 시크릿을 바꾸면 반드시 양쪽을 같이 배포해야 한다.**
+백엔드와 Worker 두 곳에 존재하므로, **서명 포맷이나 시크릿을 바꾸면 반드시 양쪽의 배포 순서를 지켜야 한다. [ADR 0018](adr/0018-hls-hmac-signature.md)을 참고한다.**
 
 ## 만료(TTL)
 

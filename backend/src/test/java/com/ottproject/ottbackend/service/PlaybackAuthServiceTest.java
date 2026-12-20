@@ -58,7 +58,9 @@ class PlaybackAuthServiceTest {
 
             assertThat(expires).isBetween(before + 3600, after + 3600);
             assertThat(params[0]).isEqualTo("e=" + expires);
-            assertThat(params[1]).isEqualTo("st=" + HlsSignedUrlUtil.generateSignature(master.getPath(), expires, key));
+            assertThat(params).hasSize(2);
+            assertThat(master.getRawQuery()).doesNotContain("st=");
+            assertThat(params[1]).isEqualTo("sig=" + HlsSignedUrlUtil.generateSignature(master.getPath(), expires, key));
         } finally {
             if (previous == null) {
                 System.clearProperty("secure.link.secret");
@@ -66,6 +68,12 @@ class PlaybackAuthServiceTest {
                 System.setProperty("secure.link.secret", previous);
             }
         }
+    }
+
+    @Test
+    void 고정_서명_벡터가_Worker와_일치한다() {
+        assertThat(HlsSignedUrlUtil.generateSignature("/show/master.m3u8", 1767229200L, "test-only-hls-key"))
+                .isEqualTo("K19xVhfPtTQ-2k5BlPTeUgMfiC8zOs83a2lr6cVQXZw");
     }
 
     @Test

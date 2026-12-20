@@ -2,14 +2,15 @@
  * ott-hls-edge — Cloudflare Worker
  *
  * 큰 흐름
- * - R2 버킷(HLS) 앞단에서 secure_link 서명(e/st)을 검증하는 접근 게이트.
+ * - R2 버킷(HLS) 앞단에서 HLS 서명(e/sig)을 검증하는 접근 게이트.
  * - 백엔드(PlaybackAuthService)는 master.m3u8 URL 하나만 서명해 발급한다.
  *   Worker 는 그 진입 요청을 검증한 뒤, 응답 플레이리스트의 하위 URI(자식
  *   재생목록·세그먼트)에 자기가 서명을 붙여 되쓴다(캐스케이드 서명).
  *   → 세그먼트마다 백엔드가 서명할 필요가 없고, 쿠키/경로깊이 규칙도 불필요.
  *
  * 서명 포맷 (백엔드 HlsSignedUrlUtil 과 동일해야 함)
- * - st = URL-safe-Base64(무패딩)( MD5( expires + uriPath + " " + secret ) )
+ * - sig = URL-safe-Base64(무패딩)( HMAC-SHA256(secret, expires + "\n" + uriPath) )
+ * - 전환 기간에는 기존 st 서명도 검증한다.
  * - uriPath = 요청 경로(도메인 제거, 선행 슬래시 포함). 예: /sintel/master.m3u8
  * - e = 만료 epoch(초). 만료 지나면 403.
  *
@@ -32,15 +33,21 @@ export default {
 
     const e = url.searchParams.get("e");
     const st = url.searchParams.get("st");
-    if (!e || !st) return cors(new Response("missing token", { status: 403 }));
+    const sig = url.searchParams.get("sig");
+    if (e === null || (sig === null && !st)) return cors(new Response("missing token", { status: 403 }));
 
     const expires = Number.parseInt(e, 10);
     if (!Number.isFinite(expires) || expires * 1000 < Date.now()) {
       return cors(new Response("expired", { status: 403 }));
     }
 
-    const expected = sign(expires, pathname, secret);
-    if (!timingSafeEqual(expected, st)) {
+    const hmacKey = await crypto.subtle.importKey(
+      "raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]
+    );
+    const valid = sig !== null
+      ? await verifySignature(e, pathname, sig, hmacKey)
+      : timingSafeEqual(sign(expires, pathname, secret), st);
+    if (!valid) {
       return cors(new Response("bad signature", { status: 403 }));
     }
 
@@ -51,7 +58,7 @@ export default {
     // 플레이리스트면 하위 URI 에 캐스케이드 서명을 붙여 되쓴다.
     if (key.endsWith(".m3u8")) {
       const body = await object.text();
-      const rewritten = rewritePlaylist(body, pathname, expires, secret);
+      const rewritten = await rewritePlaylist(body, pathname, sig !== null ? e : String(expires), hmacKey);
       return cors(
         new Response(rewritten, {
           headers: {
@@ -73,43 +80,46 @@ export default {
 
 // ── 플레이리스트 되쓰기 ───────────────────────────────────────────────
 
-function rewritePlaylist(text, basePathname, expires, secret) {
+async function rewritePlaylist(text, basePathname, expires, hmacKey) {
   const baseDir = basePathname.slice(0, basePathname.lastIndexOf("/") + 1); // /sintel/
-  return text
+  return (await Promise.all(text
     .split("\n")
-    .map((line) => {
+    .map(async (line) => {
       const trimmed = line.trim();
       if (trimmed === "") return line;
       if (trimmed.startsWith("#")) {
         // EXT-X-KEY / EXT-X-MEDIA 등 태그 내부 URI="..." 도 서명.
-        if (trimmed.includes('URI="')) return signUriAttr(line, baseDir, expires, secret);
+        if (trimmed.includes('URI="')) return signUriAttr(line, baseDir, expires, hmacKey);
         return line;
       }
       // URI 라인(자식 재생목록 또는 세그먼트)
       const abs = resolvePath(baseDir, trimmed);
       if (abs === null) return line; // 외부 절대 URL 은 서명 불가 → 그대로
-      return trimmed + appendToken(trimmed, abs, expires, secret);
-    })
-    .join("\n");
+      return trimmed + await appendToken(trimmed, abs, expires, hmacKey);
+    }))).join("\n");
 }
 
-function signUriAttr(line, baseDir, expires, secret) {
-  return line.replace(/URI="([^"]+)"/g, (m, ref) => {
+async function signUriAttr(line, baseDir, expires, hmacKey) {
+  const replacements = await Promise.all(Array.from(line.matchAll(/URI="([^"]+)"/g), async ([match, ref]) => {
     const abs = resolvePath(baseDir, ref);
-    if (abs === null) return m;
-    return `URI="${ref}${appendToken(ref, abs, expires, secret)}"`;
-  });
+    if (abs === null) return match;
+    return `URI="${ref}${await appendToken(ref, abs, expires, hmacKey)}"`;
+  }));
+  let index = 0;
+  return line.replace(/URI="([^"]+)"/g, () => replacements[index++]);
 }
 
-function appendToken(ref, absPath, expires, secret) {
+async function appendToken(ref, absPath, expires, hmacKey) {
   const sep = ref.includes("?") ? "&" : "?";
-  return `${sep}e=${expires}&st=${sign(expires, absPath, secret)}`;
+  const signature = await crypto.subtle.sign("HMAC", hmacKey, utf8(`${expires}\n${absPath}`));
+  return `${sep}e=${expires}&sig=${base64url(new Uint8Array(signature))}`;
 }
 
 // baseDir 기준 상대참조를 절대 경로(선행 슬래시)로 해석. 외부 절대 URL 이면 null.
 function resolvePath(baseDir, ref) {
   if (/^https?:\/\//i.test(ref)) return null;
-  const raw = ref.startsWith("/") ? ref : baseDir + ref;
+  const path = ref.split(/[?#]/, 1)[0];
+  const raw = path.startsWith("/") ? path : baseDir + path;
   const parts = [];
   for (const seg of raw.split("/")) {
     if (seg === "" || seg === ".") continue;
@@ -120,6 +130,13 @@ function resolvePath(baseDir, ref) {
 }
 
 // ── 서명 (백엔드와 동일 포맷) ─────────────────────────────────────────
+
+async function verifySignature(e, pathname, sig, hmacKey) {
+  if (!/^\d+$/.test(e) || !/^[A-Za-z0-9_-]{43}$/.test(sig)) return false;
+  const bytes = Uint8Array.from(atob(sig.replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+  if (base64url(bytes) !== sig) return false;
+  return crypto.subtle.verify("HMAC", hmacKey, bytes, utf8(`${e}\n${pathname}`));
+}
 
 function sign(expires, uriPath, secret) {
   const data = `${expires}${uriPath} ${secret}`;

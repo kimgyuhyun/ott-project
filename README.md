@@ -81,7 +81,7 @@
 ![Nginx](https://img.shields.io/badge/Nginx-reverse%20proxy-green?style=flat-square&logo=nginx)
 ![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CD-black?style=flat-square&logo=github-actions)
 
-- **nginx** 리버스 프록시(HTTPS · secure_link), **Docker Compose** 단일 호스트 구성
+- **nginx** 리버스 프록시(HTTPS), **Docker Compose** 단일 호스트 구성
 - **GitHub Actions** → **GHCR**(비공개 레지스트리) 이미지 빌드/푸시 후 서버 배포 — 커밋 SHA 태깅.
   배포 대상은 CI 가 push 직후 캡처한 digest 로 지목하고 CD 는 `@sha256:` 으로만 받는다 —
   [ADR 0010](docs/adr/0010-ci-hands-digest-to-cd.md)
@@ -207,7 +207,7 @@ com.ottproject.ottbackend
 
 - `canStream` — 미로그인 차단, 비활성/미공개 차단, **1~3화 무료 · 4화↑ 멤버십 필요**를 실시간 멤버십 상태로 판정
 - 영상은 **Cloudflare R2에 올린 실제 다화질 HLS**(마스터 + 3개 렌디션의 `.ts` 세그먼트)이며, **Cloudflare Worker 엣지를 거쳐** 서빙된다. R2 공개 접근은 꺼서 Worker가 유일한 경로다(직링크는 `Unauthorized`).
-- 백엔드가 `master.m3u8`에 `secure_link` 형식 서명(`e`/`st`, TTL 6h)을 부착 → Worker가 서명·만료를 검증한 뒤, 응답 플레이리스트를 되쓰며 하위 재생목록·세그먼트에 **엣지가 캐스케이드 서명**을 이어 붙인다. 세그먼트마다 백엔드 서명이나 쿠키 없이 전 구간이 검증되고, 위조·만료 토큰은 **403**이다.
+- 백엔드가 `master.m3u8`에 HMAC-SHA256 서명(`e`/`sig`, TTL 1h)을 부착 → Worker가 서명·만료를 검증한 뒤, 응답 플레이리스트를 되쓰며 하위 재생목록·세그먼트에 **엣지가 캐스케이드 서명**을 이어 붙인다. 세그먼트마다 백엔드 서명이나 쿠키 없이 전 구간이 검증되고, 위조·만료 토큰은 **403**이다.
 - TTL이 세션 전체를 덮으므로(캐스케이드가 만료값 공유) 재생 중 토큰 만료로 끊기지 않는다. 백엔드-엣지 서명은 URL-safe base64로 바이트 단위 일치.
 - 데모 영상은 Blender Foundation 오픈 무비 **Sintel**(CC BY 3.0)를 쓴다 — [외부 연동](#외부-연동) 참고.
 
@@ -320,7 +320,7 @@ ott-project/
 │       ├── hooks/            useAuth · usePayment · useProrationPayment
 │       └── lib/              api/* · AuthContext · config
 ├── edge/hls-worker/          Cloudflare Worker (HLS 서명 검증 · 캐스케이드 서명)
-├── nginx/                    리버스 프록시 설정(HTTPS · secure_link)
+├── nginx/                    리버스 프록시 설정(HTTPS)
 ├── proxy/                    아웃바운드 프록시 — squid(목적지 허용목록) · dante sockd(SMTP SOCKS5)
 ├── monitoring/               Prometheus · Grafana · Loki · Alloy 설정
 ├── security/                 백업 · 감시 · 하드닝 스크립트, DB 최소권한 SQL
@@ -369,7 +369,7 @@ ott-project/
   - 개인화 추천(찜/시청/평점 → 태그 가중치 → Redis → 상위 태그 추천)
   - 결제 플로우: 생성/검증, 웹훅 파싱/검증, 상태 전이, 환불(정책 검증) · 구독 해지(멱등키)
   - Outbox + Kafka 결제 부수효과 · RabbitMQ TTL/DLX 정기결제 던닝
-  - 재생 권한(`canStream` 게이트 + Cloudflare Worker 엣지 secure_link 서명 검증·캐스케이드)
+  - 재생 권한(`canStream` 게이트 + Cloudflare Worker 엣지 HMAC-SHA256 서명 검증·캐스케이드)
   - OpenAPI 문서화, Flyway 마이그레이션, MyBatis + JPA 혼용, 통합/서비스 테스트
 - **프론트엔드**
   - Next.js App Router, React Query 데이터 패칭/캐싱
@@ -377,7 +377,7 @@ ott-project/
   - 인증 흐름 · 댓글/리뷰/별점 · 마이페이지/알림 · 결제/멤버십 관리 UI
   - 검색/필터/정렬 · 주간 편성 · 작품 상세/모달 UX
 - **인프라**
-  - nginx 리버스 프록시, Cloudflare Worker 엣지(HLS secure_link 서명 검증), Docker Compose, GHCR(Docker Hub 에서 이전), GitHub Actions CD
+  - nginx 리버스 프록시, Cloudflare Worker 엣지(HLS HMAC-SHA256 서명 검증), Docker Compose, GHCR(Docker Hub 에서 이전), GitHub Actions CD
   - CI 품질 게이트(시크릿 스캔 · 마이그레이션 검증 · 테스트 실행 판정 · 정적 분석 · 이미지 취약점 스캔)와 무중단 배포 스크립트
   - 환경변수/비밀키 관리(SOPS+age 암호화 `.env.enc` 단일 소스, CD가 `AGE_KEY`로 복호화), 루프백 바인딩 보안 하드닝
   - 아웃바운드 통제(백엔드를 egress 망에서 분리 → squid 목적지 허용목록 + SMTP SOCKS5 프록시, 배포마다 인스턴스별 6가지 불변식 검증)
