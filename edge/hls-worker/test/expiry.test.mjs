@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
 import worker from "../src/worker.js";
 
-test("기존 6시간과 신규 1시간 서명은 각각의 만료 시각까지 하위 URI에 전파된다", async (t) => {
+test("HMAC 서명은 만료 시각까지 하위 URI에 전파된다", async (t) => {
   const start = Date.UTC(2026, 0, 1);
   let now = start;
   t.mock.method(Date, "now", () => now);
@@ -25,15 +25,14 @@ test("기존 6시간과 신규 1시간 서명은 각각의 만료 시각까지 �
   };
   const fetchMedia = (url) => worker.fetch(new Request(url), env);
 
-  for (const [hours, legacy] of [[1, false], [6, true]]) {
+  for (const hours of [1, 6]) {
     now = start;
     const master = new URL("https://media.invalid/show/master.m3u8");
     const expiry = String(start / 1000 + hours * 3600);
     master.searchParams.set("e", expiry);
     master.searchParams.set(
-      legacy ? "st" : "sig",
-      legacy ? createHash("md5").update(`${expiry}${master.pathname} ${secret}`).digest("base64url")
-        : createHmac("sha256", secret).update(`${expiry}\n${master.pathname}`).digest("base64url"),
+      "sig",
+      createHmac("sha256", secret).update(expiry + "\n" + master.pathname).digest("base64url"),
     );
 
     const urls = [master];
@@ -108,11 +107,11 @@ test("고정 벡터, URI 속성 및 상대 경로와 쿼리의 서명을 검증�
   const wrongPath = new URL(master);
   wrongPath.pathname = "/show/other.m3u8";
   assert.equal((await fetchMedia(wrongPath)).status, 403);
-  const downgrade = new URL(master);
-  downgrade.searchParams.set("sig", "bad");
-  downgrade.searchParams.set("st", createHash("md5").update(expiry + master.pathname + " " + secret).digest("base64url"));
-  const rejected = await fetchMedia(downgrade);
+  const oldUrl = new URL(master);
+  oldUrl.searchParams.delete("sig");
+  oldUrl.searchParams.set("st", "8D-CSJTMoKKtPensFBvMow");
+  const rejected = await fetchMedia(oldUrl);
   assert.equal(rejected.status, 403);
-  assert.equal(await rejected.text(), "bad signature");
+  assert.equal(await rejected.text(), "missing token");
   assert.equal(reads, before);
 });

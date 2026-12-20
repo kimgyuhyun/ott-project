@@ -5,7 +5,7 @@ R2 HLS 버킷 앞단에서 HMAC-SHA256 서명(`e`/`sig`)을 검증하는 접근 
 ## 동작
 
 1. 백엔드(`PlaybackAuthService`)가 `master.m3u8` URL 하나만 서명해 발급.
-2. Worker 가 진입 요청의 `e`/`sig` 또는 전환 기간의 `e`/`st` 를 검증(만료·서명).
+2. Worker 가 진입 요청의 `e`/`sig` 를 검증(만료·서명).
 3. 통과하면 R2 에서 객체를 서빙. 응답이 `.m3u8` 이면 하위 URI(자식
    재생목록·세그먼트)에 **Worker 가 직접 서명을 붙여 되쓴다**(캐스케이드).
    → 세그먼트마다 백엔드 서명 불필요, 쿠키/경로깊이 규칙 불필요.
@@ -13,7 +13,7 @@ R2 HLS 버킷 앞단에서 HMAC-SHA256 서명(`e`/`sig`)을 검증하는 접근 
 서명 포맷은 백엔드 `HlsSignedUrlUtil` 과 동일:
 `sig = urlsafe-base64-nopad(HMAC-SHA256(secret, expires + "\n" + uriPath))` (UTF-8, 43자).
 
-전환 기간에는 sig가 없는 요청의 기존 MD5 st도 검증한다. sig가 있으면 HMAC으로만 검증하며 하위 URI는 항상 sig로 서명한다.
+하위 URI는 항상 sig로 서명한다. 기존 st만 있는 요청은 403 missing token으로 거부한다.
 
 ## 배포
 
