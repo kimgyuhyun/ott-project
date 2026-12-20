@@ -345,7 +345,9 @@ ott-project/
 | `GET`  | `/api/anime` · `/api/anime/{aniId}` | 작품 목록(필터/정렬) · 상세 |
 | `GET`  | `/api/anime/recommended` | 개인화 추천(로그인) / 인기작(비로그인) |
 | `GET`  | `/api/anime/popular` · `/api/anime/trending-24h` · `/api/anime/weekly/{day}` | 인기작 · 24h 트렌드 · 주간 편성 |
-| `GET`  | `/api/episodes/{id}/stream-url` | 재생 권한 검사 후 서명 스트림 URL 발급 |
+| `GET`  | `/api/episodes/{id}/stream-url?playbackId=` | 재생 권한 및 동시 시청 자리 확인 후 서명 스트림 URL 발급 |
+| `POST` | `/api/playback/heartbeat` | 동시 시청 자리 갱신 또는 재확보 |
+| `POST` | `/api/playback/release` | 자기 로그인 세션의 동시 시청 자리 반납 |
 | `GET`  | `/api/player/episodes/{id}/subtitles` · `/skips` · `/users/me/settings` | 자막 · OP/ED 스킵 · 재생 설정 |
 | `GET`  | `/api/search` · `/api/search/suggest` · `/api/search/recent` | 통합 검색 · 자동완성 · 최근 검색어 |
 | `GET`/`POST` | `/api/anime/{aniId}/reviews` · `/ratings` (+ `/comments`) | 리뷰 · 별점 · 리뷰 댓글 |

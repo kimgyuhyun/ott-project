@@ -2,6 +2,7 @@ package com.ottproject.ottbackend.controller;
 
 import com.ottproject.ottbackend.dto.EpisodeDto;
 import com.ottproject.ottbackend.dto.EpisodeProgressResponseDto;
+import com.ottproject.ottbackend.service.PlaybackSlotService;
 import com.ottproject.ottbackend.service.PlayerService;
 import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
@@ -36,6 +37,7 @@ public class EpisodeController {
 
     private final PlayerService playerService;
     private final SecurityUtil securityUtil;
+    private final PlaybackSlotService slots;
 
     @Operation(summary = "다음 에피소드 조회", description = "현재 에피소드의 다음 에피소드 정보를 조회합니다.")
     @ApiResponse(responseCode = "200", description = "조회 성공")
@@ -54,7 +56,9 @@ public class EpisodeController {
     @ApiResponse(responseCode = "403", description = "재생 권한 없음")
     @GetMapping("/{id}/stream-url")
     public ResponseEntity<Map<String, String>> getStreamUrl(
-            @Parameter(description = "에피소드 ID") @PathVariable Long id, HttpSession session) {
+            @Parameter(description = "에피소드 ID") @PathVariable Long id,
+            @RequestParam(required = false) String playbackId,
+            HttpSession session) {
         Long userId = securityUtil.getCurrentUserIdOrNull(session);
         if (userId == null) {
             return ResponseEntity.status(403).body(Map.of("error", "로그인이 필요합니다."));
@@ -64,8 +68,11 @@ public class EpisodeController {
             return ResponseEntity.status(403).body(Map.of("error", "재생 권한이 없습니다."));
         }
 
+        slots.acquire(userId, session.getId(), playbackId);
         String streamUrl = playerService.getStreamUrl(userId, id);
-        return ResponseEntity.ok(Map.of("url", streamUrl));
+        return ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(Map.of("url", streamUrl));
     }
 
     @Operation(summary = "시청 진행률 저장", description = "에피소드 시청 진행률을 저장합니다.")

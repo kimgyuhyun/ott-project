@@ -25,7 +25,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *   그 구멍을 정확히 막는다. 표준 CSRF 토큰보다 무상태·저결합이라 유지보수도 가볍다.
  *
  * 오작동 방지 원칙:
- * - 안전 메서드(GET/HEAD/OPTIONS/TRACE)는 검사하지 않는다(상태 변경이 아님).
+ * - 안전 메서드(GET/HEAD/OPTIONS/TRACE)는 검사하지 않는다. 다만 스트림 URL의 GET/HEAD는 시청 자리를 갱신하므로 검사한다.
  * - Origin/Referer 가 둘 다 없어도 403. 출처를 확인할 수 없는 상태 변경 요청은 통과시킬 근거가 없다.
  *   브라우저는 상태 변경 요청에 Origin 을 붙이므로 정상 사용자는 막히지 않는다. 프론트 SSR 의
  *   백엔드 호출은 GET 뿐이고, k6 부하 테스트는 Origin 을 명시로 보낸다(loadtest/main.js).
@@ -49,9 +49,12 @@ public class OriginValidationFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
         if (!enabled) return true;
-        if (SAFE_METHODS.contains(request.getMethod())) return true;
-        // 결제 웹훅(서버→서버)은 브라우저 오리진이 없고, 오검지 시 결제 확정이 깨지므로 제외
         String path = request.getServletPath();
+        boolean streamSlot = path != null
+                && path.matches("/api/episodes/[^/]+/stream-url")
+                && ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()));
+        if (SAFE_METHODS.contains(request.getMethod()) && !streamSlot) return true;
+        // 결제 웹훅(서버→서버)은 브라우저 오리진이 없고, 오검지 시 결제 확정이 깨지므로 제외
         return path != null
                 && (path.equals("/api/payments/webhook")
                         || (path.startsWith("/api/payments/") && path.endsWith("/webhook")));

@@ -24,6 +24,7 @@
 | [0014](0014-web-tier-split.md) | 백엔드를 frontend 와 다른 망(web-api)에 두고 nginx 만 양쪽에 붙인다 | 채택 | 실측 (frontend → actuator 6/6 응답) |
 | [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 채택 | 만료 재현과 대안 비교 |
 | [0016](0016-redis-aof-recovery.md) | 단일 Redis에 AOF를 적용하고 장애 응답과 복구 시간을 제한한다 | 채택 | 장애 전후 1,260건 및 데이터 복구 실측 |
+| [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 채택 | 동시 요청 20건에서 허용 20 → 4 (5회) |
 
 ## 아직 안 쓴 후보
 

@@ -1,6 +1,10 @@
 import type Hls from "hls.js";
 import type { ErrorData } from "hls.js";
-import { getEpisodeStreamUrl, PlayerApiError } from "@/lib/api/player";
+import {
+  concurrentStreamMessage,
+  getEpisodeStreamUrl,
+  PlayerApiError,
+} from "@/lib/api/player";
 
 function expired(url: string) {
   const e = Number(new URL(url, location.href).searchParams.get("e"));
@@ -26,7 +30,7 @@ export function attachHls(
   position: number,
   onLevels: (instance: Hls) => void,
   onRestoring: (value: boolean) => void,
-  onError: (message: string) => void,
+  onError: (message: string, position: number) => void,
 ) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -60,7 +64,7 @@ export function attachHls(
     if (signal.aborted) return;
     onRestoring(true);
     dispose();
-    onError(message);
+    onError(message, snapshot.position);
   }
 
   // seeking/seeked나 manifest 성공만으로는 연속 실패 구간을 끝내지 않는다.
@@ -150,6 +154,8 @@ export function attachHls(
             }
             if (error.status === 403)
               return fail("재생 권한이 없습니다. 멤버십을 확인해 주세요.");
+            if (error.status === 409)
+              return fail(concurrentStreamMessage(error));
             if (error.status < 500) return fail(failed);
           }
           if (attempts < 2) timer = window.setTimeout(issue, 1000);

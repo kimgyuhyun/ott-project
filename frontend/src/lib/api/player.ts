@@ -15,7 +15,7 @@ const API_BASE = "";
 export class PlayerApiError extends Error {
   constructor(
     readonly status: number,
-    body: string,
+    readonly body: string,
   ) {
     super(`API Error: ${status} ${body}`);
   }
@@ -107,15 +107,54 @@ export async function updateUserPlaybackSettings(settings: {
   });
 }
 
+export function getPlaybackId(): string {
+  const key = "ott.playbackId";
+  const existing = sessionStorage.getItem(key);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  sessionStorage.setItem(key, id);
+  return id;
+}
+
+export function concurrentStreamMessage(error: PlayerApiError): string {
+  let limit: number | undefined;
+  try {
+    limit = JSON.parse(error.body).limit;
+    if (typeof limit !== "number") throw new Error("Invalid stream limit");
+  } catch {
+    return "동시 재생 한도를 초과했습니다. 다른 재생을 종료한 뒤 다시 시도해 주세요.";
+  }
+  return `동시에 재생할 수 있는 ${limit}회선을 모두 사용 중입니다. 다른 재생을 종료한 뒤 다시 시도해 주세요.`;
+}
+
+export function heartbeatPlayback(signal: AbortSignal) {
+  return apiCall("/api/playback/heartbeat", {
+    method: "POST",
+    body: JSON.stringify({ playbackId: getPlaybackId() }),
+    signal,
+  });
+}
+
+export function releasePlayback() {
+  navigator.sendBeacon(
+    "/api/playback/release",
+    new Blob([JSON.stringify({ playbackId: getPlaybackId() })], {
+      type: "application/json",
+    }),
+  );
+}
 // 에피소드 스트림 URL 발급
 export async function getEpisodeStreamUrl(
   episodeId: number,
   signal?: AbortSignal,
 ): Promise<StreamUrlResponse> {
-  return apiCall<StreamUrlResponse>(`/api/episodes/${episodeId}/stream-url`, {
-    signal,
-    cache: "no-store",
-  });
+  return apiCall<StreamUrlResponse>(
+    `/api/episodes/${episodeId}/stream-url?playbackId=${getPlaybackId()}`,
+    {
+      signal,
+      cache: "no-store",
+    },
+  );
 }
 
 // 진행률 저장 디바운싱을 위한 Map (메모리 누수 방지)

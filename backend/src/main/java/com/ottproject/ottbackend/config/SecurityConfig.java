@@ -155,6 +155,8 @@ public class SecurityConfig {
                                 .permitAll() // 다음 에피소드 조회 공개
                                 .requestMatchers("/api/episodes/*/stream-url")
                                 .authenticated() // 스트림 URL은 인증 필요
+                                .requestMatchers("/api/playback/heartbeat", "/api/playback/release")
+                                .authenticated() // 시청 자리 갱신과 반납은 인증 필요
                                 .requestMatchers("/api/episodes/*/progress")
                                 .authenticated() // 진행률은 인증 필요
                                 .requestMatchers("/api/episodes/progress")
