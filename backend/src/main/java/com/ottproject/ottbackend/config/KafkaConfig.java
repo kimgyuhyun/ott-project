@@ -1,6 +1,7 @@
 package com.ottproject.ottbackend.config;
 
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.TopicPartition;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
@@ -19,7 +20,7 @@ import org.springframework.util.backoff.FixedBackOff;
  *
  * 참고
  * - 단일 브로커(KRaft)라 복제 계수는 1. 파티션은 3(사용자 키 기반 병렬성/순서 보장 데모용).
- * - DeadLetterPublishingRecoverer 기본 규칙: 원본 토픽명 + ".DLT", 동일 파티션으로 발행.
+ * - DeadLetterPublishingRecoverer 목적지를 원본 토픽명 + ".DLT", 동일 파티션으로 명시한다.
  */
 @Configuration
 public class KafkaConfig {
@@ -49,7 +50,8 @@ public class KafkaConfig {
      */
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<Object, Object> kafkaTemplate) {
-        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(kafkaTemplate); // 원본토픽.DLT 로 전송
+        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
+                kafkaTemplate, (record, exception) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
         return new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3L)); // 1초 * 3회 재시도 후 DLT
     }
 }

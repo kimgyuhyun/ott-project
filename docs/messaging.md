@@ -80,7 +80,7 @@ docker exec ott-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server
 정산 로직 버그 등으로 지난 이벤트를 다시 처리해야 할 때, 코드 수정 없이 오프셋을 되감는다.
 
 ```bash
-# 1) 앱(컨슈머) 중지 후 실행 — 그룹이 활성 상태면 리셋 불가
+# 1) 앱 인스턴스의 모든 컨슈머 중지 후 실행 — 그룹이 활성 상태면 리셋 불가
 # 2) 처음부터 재처리
 docker exec ott-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
   --group ott-payment-consumers --topic payment.succeeded \
@@ -91,6 +91,10 @@ docker exec ott-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server
 ```
 
 > 멱등 컨슈머 덕분에 이미 처리된 이벤트는 Redis 마킹으로 skip되므로, 리플레이해도 메일이 중복 발송되지 않는다(마킹 TTL 7일 이내 기준).
+
+재시작 뒤 원본 토픽의 컨슈머 그룹 lag와 `consumed:payment.succeeded:<eventId>` 마킹을 확인한다. DLT에 이미 보존된 레코드는 원본 토픽 리플레이가 성공해도 삭제되지 않는다. 신규 DLT 유입 여부로 재실패를 판정한다.
+
+2026-12-20 격리 E2E에서 장애로 `payment.succeeded.DLT`에 들어간 이벤트 3건을 위 절차로 다시 처리했다. 내부 SMTP 수신기 3건, Redis 멱등 마킹 3건, 신규 DLT 0건을 확인했다. `KafkaDlqInflow`가 보는 `kafka_producer_topic_record_send_total`의 `topic` 라벨도 `payment.succeeded.DLT`로 3건이었다.
 
 ## 다중 인스턴스와 중복 발행
 
