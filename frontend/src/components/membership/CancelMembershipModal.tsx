@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
+import { getPlanBenefits } from "@/lib/api/membership";
 import styles from "./CancelMembershipModal.module.css";
 
 type CancelMembershipModalProps = {
@@ -6,6 +7,9 @@ type CancelMembershipModalProps = {
   onClose: () => void;
   onConfirm: () => Promise<void> | void;
   planName: string; // '프리미엄' | '베이직'
+  planCode?: string;
+  concurrentStreams?: number;
+  maxQuality?: string;
   primaryProfileName?: string | null;
 };
 
@@ -14,29 +18,33 @@ const CancelMembershipModal: React.FC<CancelMembershipModalProps> = ({
   onClose,
   onConfirm,
   planName,
+  planCode,
+  concurrentStreams,
+  maxQuality,
   primaryProfileName,
 }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const isPremium = useMemo(() => planName === "프리미엄", [planName]);
-  const benefitItems = useMemo(() => {
-    if (isPremium) {
-      return [
-        "프로필 4인 · 동시재생 4회선",
+  const isPremium = planCode === "PREMIUM_MONTHLY" || planName === "프리미엄";
+  const benefits = getPlanBenefits(
+    { concurrentStreams, maxQuality },
+    isPremium ? "PREMIUM_MONTHLY" : "BASIC_MONTHLY",
+  );
+  const benefitItems = isPremium
+    ? [
+        benefits.concurrentText,
         "최신화 시청",
         "다운로드 지원",
-        "FHD/4K 화질(서비스 규격에 맞게)",
+        `${benefits.quality} 화질`,
         "TV 앱 지원",
+      ]
+    : [
+        benefits.concurrentText,
+        "최신화 시청",
+        "다운로드 미지원 또는 제한",
+        `${benefits.quality} 화질`,
+        "모바일/웹 시청(실제 기획에 맞게 요약)",
       ];
-    }
-    return [
-      "프로필 1인 · 동시재생 1회선",
-      "최신화 시청",
-      "다운로드 미지원 또는 제한",
-      "HD 화질",
-      "모바일/웹 시청(실제 기획에 맞게 요약)",
-    ];
-  }, [isPremium]);
 
   const handleConfirm = async () => {
     if (isSubmitting) return;

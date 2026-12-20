@@ -181,6 +181,24 @@ export interface MembershipPlan {
   maxQuality: string;
 }
 
+export function getPlanBenefits(
+  plan?: {
+    concurrentStreams?: number;
+    maxQuality?: string;
+    code?: string;
+  } | null,
+  code?: string,
+) {
+  const streams =
+    plan?.concurrentStreams ??
+    ((plan?.code ?? code) === "PREMIUM_MONTHLY" ? 4 : 1);
+  return {
+    streams,
+    quality: plan?.maxQuality || "1080p",
+    concurrentText: `프로필 ${streams}인 · 동시재생 ${streams}회선`,
+  };
+}
+
 export interface UserMembership {
   id: number;
   planCode: string;

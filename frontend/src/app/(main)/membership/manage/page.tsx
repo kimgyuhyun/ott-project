@@ -780,6 +780,9 @@ export default function MembershipManagePage() {
         planName={translatePlanName(
           userMembership?.planName || planForUser?.name,
         )}
+        planCode={userMembership?.planCode}
+        concurrentStreams={planForUser?.concurrentStreams}
+        maxQuality={planForUser?.maxQuality}
         primaryProfileName={user?.username}
       />
     </div>

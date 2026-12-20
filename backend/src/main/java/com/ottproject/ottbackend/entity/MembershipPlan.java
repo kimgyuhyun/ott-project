@@ -89,7 +89,7 @@ public class MembershipPlan { // 멤버쉽 플랜
         MembershipPlan plan = new MembershipPlan();
         plan.code = generateCode(name);
         plan.name = name.trim();
-        plan.maxQuality = "720p"; // 기본 화질
+        plan.maxQuality = "1080p"; // 기본 화질
         plan.price = price;
         plan.periodMonths = durationMonths;
         plan.concurrentStreams = 1; // 기본 동시접속 수
@@ -132,7 +132,7 @@ public class MembershipPlan { // 멤버쉽 플랜
         plan.maxQuality = "1080p"; // 프리미엄 화질
         plan.price = price;
         plan.periodMonths = durationMonths;
-        plan.concurrentStreams = 3; // 프리미엄 동시접속 수
+        plan.concurrentStreams = 4; // 프리미엄 동시접속 수
         plan.isActive = true;
 
         return plan;

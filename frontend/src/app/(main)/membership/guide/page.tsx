@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useMembershipData } from "@/hooks/useMembershipData";
-import { resumeMembership } from "@/lib/api/membership";
+import { getPlanBenefits, resumeMembership } from "@/lib/api/membership";
 import PlanChangeModal from "@/components/membership/PlanChangeModal";
 // import PaymentModal from "@/components/membership/PaymentModal";
 import ProrationPaymentModal from "@/components/membership/ProrationPaymentModal";
@@ -134,15 +134,20 @@ export default function MembershipGuidePage() {
 
   // 플랜 기능 리스트 생성 (DB 데이터 기반)
   const getPlanFeatures = (
-    plan: { concurrentStreams?: number; maxQuality?: string } | null,
+    plan: {
+      concurrentStreams?: number;
+      maxQuality?: string;
+      code?: string;
+    } | null,
+    code?: string,
   ) => {
-    if (!plan) return [];
+    const benefits = getPlanBenefits(plan, code);
 
     return [
-      `프로필 ${plan.concurrentStreams || 1}인·동시재생 ${plan.concurrentStreams || 1}회선`,
+      benefits.concurrentText,
       "최신화 시청",
       "다운로드 지원",
-      `${plan.maxQuality || "HD"} 화질 지원`,
+      `${benefits.quality} 화질 지원`,
       "TV 앱 지원",
     ];
   };
@@ -256,11 +261,13 @@ export default function MembershipGuidePage() {
 
       <div className={styles.summaryCardFeatures}>
         <ul>
-          {getPlanFeatures(planForUser).map((feature, index) => (
-            <li key={index} className={styles.summaryCardFeature}>
-              {feature}
-            </li>
-          ))}
+          {getPlanFeatures(planForUser, userMembership?.planCode).map(
+            (feature, index) => (
+              <li key={index} className={styles.summaryCardFeature}>
+                {feature}
+              </li>
+            ),
+          )}
         </ul>
       </div>
 
@@ -723,8 +730,8 @@ export default function MembershipGuidePage() {
                 name: selectedPlan.name,
                 monthlyPrice: selectedPlan.monthlyPrice || selectedPlan.price,
                 periodMonths: 1,
-                concurrentStreams: selectedPlan.concurrentStreams || 1,
-                maxQuality: selectedPlan.maxQuality || "HD",
+                concurrentStreams: getPlanBenefits(selectedPlan).streams,
+                maxQuality: getPlanBenefits(selectedPlan).quality,
               }
             : null
         }
@@ -754,13 +761,7 @@ export default function MembershipGuidePage() {
             price: calculateProrationAmount(planForUser, {
               monthlyPrice: selectedPlan.monthlyPrice || selectedPlan.price,
             }).toLocaleString(),
-            features: [
-              `프로필 ${selectedPlan.concurrentStreams || 1}인·동시재생 ${selectedPlan.concurrentStreams || 1}회선`,
-              "최신화 시청",
-              "다운로드 지원",
-              `${selectedPlan.maxQuality || "HD"} 화질 지원`,
-              "TV 앱 지원",
-            ],
+            features: getPlanFeatures(selectedPlan),
             code: selectedPlan.code || "",
           }}
           paymentMethod={paymentMethod}

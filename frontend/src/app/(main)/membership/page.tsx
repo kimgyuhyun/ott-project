@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { useAuth } from "@/lib/AuthContext";
+import { getPlanBenefits } from "@/lib/api/membership";
 import { useMembershipData } from "@/hooks/useMembershipData";
 // import PaymentMethodItem from "@/components/membership/PaymentMethodItem";
 import PaymentModal from "@/components/membership/PaymentModal";
@@ -87,54 +88,29 @@ export default function MembershipPage() {
     setSelectedPaymentService(service);
   };
 
-  // 플랜 정보 가져오기
-  const getPlanInfo = () => {
-    const plan = membershipPlans.find((p) => p.code === selectedPlan);
-    if (plan) {
-      return {
-        name: plan.name,
-        price: plan.monthlyPrice.toLocaleString(),
-        features: [
-          `프로필 ${plan.concurrentStreams}인 · 동시재생 ${plan.concurrentStreams}회선`,
-          "최신화 시청",
-          "다운로드 지원",
-          `${plan.maxQuality} 화질 지원`,
-          "TV 앱 지원",
-        ],
-      };
-    }
-
-    // 기본값 (API 데이터가 없을 때)
-    if (selectedPlan === "basic") {
-      return {
-        name: "베이직 멤버십",
-        price: "9,900",
-        features: [
-          "프로필 1인 · 동시재생 1회선",
-          "최신화 시청",
-          "다운로드 지원",
-          "FHD 화질 지원",
-          "TV 앱 지원",
-        ],
-      };
-    } else {
-      return {
-        name: "프리미엄 멤버십",
-        price: "14,900",
-        features: [
-          "프로필 4인 · 동시재생 4회선",
-          "최신화 시청",
-          "다운로드 지원",
-          "FHD 화질 지원",
-          "TV 앱 지원",
-        ],
-      };
-    }
+  const getPlanInfo = (selection: string) => {
+    const isBasic = selection === "basic";
+    const code = isBasic ? "BASIC_MONTHLY" : "PREMIUM_MONTHLY";
+    const plan = membershipPlans.find((p) => p.code === code);
+    const benefits = getPlanBenefits(plan, code);
+    return {
+      name: isBasic ? "베이직" : "프리미엄",
+      price: isBasic ? "9,900" : "14,900",
+      code,
+      concurrentText: benefits.concurrentText,
+      qualityText: `${benefits.quality} 화질 지원`,
+      features: [
+        benefits.concurrentText,
+        "최신화 시청",
+        "다운로드 지원",
+        `${benefits.quality} 화질 지원`,
+        "TV 앱 지원",
+      ],
+    };
   };
-
-  // useMembershipData 훅에서 처리하므로 제거
-
-  const planInfo = getPlanInfo();
+  const basicPlan = getPlanInfo("basic");
+  const premiumPlan = getPlanInfo("premium");
+  const planInfo = selectedPlan === "basic" ? basicPlan : premiumPlan;
 
   // 로딩 중일 때
   if (isLoading) {
@@ -235,7 +211,7 @@ export default function MembershipPage() {
                 <ul className={styles.planFeatures}>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
-                    프로필 1인·동시재생 1회선
+                    {basicPlan.concurrentText}
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
@@ -247,7 +223,7 @@ export default function MembershipPage() {
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
-                    FHD 화질 지원
+                    {basicPlan.qualityText}
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
@@ -263,7 +239,7 @@ export default function MembershipPage() {
                 <ul className={styles.planFeatures}>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
-                    프로필 4인·동시재생 4회선
+                    {premiumPlan.concurrentText}
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
@@ -275,7 +251,7 @@ export default function MembershipPage() {
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
-                    FHD 화질 지원
+                    {premiumPlan.qualityText}
                   </li>
                   <li className={styles.planFeature}>
                     <span className={styles.featureCheck}>✓</span>
@@ -503,7 +479,7 @@ export default function MembershipPage() {
                 <div className={styles.planSelectionCardContent}>
                   <div className={styles.planSelectionInfo}>
                     <h4>베이직</h4>
-                    <p>프로필 1인 · 동시재생 1회선</p>
+                    <p>{basicPlan.concurrentText}</p>
                   </div>
                   <div className={styles.planSelectionPrice}>월 9,900원</div>
                 </div>
@@ -519,7 +495,7 @@ export default function MembershipPage() {
                 <div className={styles.planSelectionCardContent}>
                   <div className={styles.planSelectionInfo}>
                     <h4>프리미엄</h4>
-                    <p>프로필 4인 · 동시재생 4회선</p>
+                    <p>{premiumPlan.concurrentText}</p>
                   </div>
                   <div className={styles.planSelectionPrice}>월 14,900원</div>
                 </div>
@@ -544,27 +520,7 @@ export default function MembershipPage() {
       <PaymentModal
         isOpen={isPaymentModalOpen}
         onClose={closePaymentModal}
-        planInfo={{
-          name: selectedPlan === "basic" ? "베이직" : "프리미엄",
-          price: selectedPlan === "basic" ? "9,900" : "14,900",
-          features:
-            selectedPlan === "basic"
-              ? [
-                  "프로필 1인·동시재생 1회선",
-                  "최신화 시청",
-                  "다운로드 지원",
-                  "FHD 화질 지원",
-                  "TV 앱 지원",
-                ]
-              : [
-                  "프로필 4인·동시재생 4회선",
-                  "최신화 시청",
-                  "다운로드 지원",
-                  "4K 화질 지원",
-                  "TV 앱 지원",
-                ],
-          code: selectedPlan === "basic" ? "BASIC_MONTHLY" : "PREMIUM_MONTHLY",
-        }}
+        planInfo={planInfo}
         paymentMethod={paymentMethod}
         onChangePaymentMethod={handlePaymentMethodChange}
         selectedPaymentService={selectedPaymentService}
