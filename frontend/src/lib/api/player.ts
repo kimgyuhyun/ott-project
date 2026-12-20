@@ -12,6 +12,15 @@ import type {
 // API 기본 설정: 항상 동일 오리진 프록시 사용
 const API_BASE = "";
 
+export class PlayerApiError extends Error {
+  constructor(
+    readonly status: number,
+    body: string,
+  ) {
+    super(`API Error: ${status} ${body}`);
+  }
+}
+
 // 공통 fetch 함수
 async function apiCall<T>(
   endpoint: string,
@@ -45,7 +54,7 @@ async function apiCall<T>(
       statusText: response.statusText,
       errorText,
     });
-    throw new Error(`API Error: ${response.status} ${errorText}`);
+    throw new PlayerApiError(response.status, errorText);
   }
 
   // 응답이 비어있는지 확인 (Content-Length가 0이거나 빈 응답)
@@ -57,9 +66,7 @@ async function apiCall<T>(
     return {} as T; // 빈 객체 반환
   }
 
-  const result = await response.json();
-  console.log("🌐 API 성공:", result);
-  return result;
+  return response.json();
 }
 
 // 자막 관련 API
@@ -103,8 +110,12 @@ export async function updateUserPlaybackSettings(settings: {
 // 에피소드 스트림 URL 발급
 export async function getEpisodeStreamUrl(
   episodeId: number,
+  signal?: AbortSignal,
 ): Promise<StreamUrlResponse> {
-  return apiCall<StreamUrlResponse>(`/api/episodes/${episodeId}/stream-url`);
+  return apiCall<StreamUrlResponse>(`/api/episodes/${episodeId}/stream-url`, {
+    signal,
+    cache: "no-store",
+  });
 }
 
 // 진행률 저장 디바운싱을 위한 Map (메모리 누수 방지)
