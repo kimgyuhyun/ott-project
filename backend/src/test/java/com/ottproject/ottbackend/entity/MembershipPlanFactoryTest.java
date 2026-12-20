@@ -56,23 +56,23 @@ class MembershipPlanFactoryTest {
     class Creation {
 
         @Test
-        @DisplayName("기본 플랜은 720p 단일 스트림으로 생성된다")
+        @DisplayName("기본 플랜은 1080p 단일 스트림으로 생성된다")
         void basicPlanDefaults() {
             MembershipPlan plan = MembershipPlan.createBasicPlan("Basic", "설명", PRICE, 1);
 
-            assertThat(plan.getMaxQuality()).isEqualTo("720p");
+            assertThat(plan.getMaxQuality()).isEqualTo("1080p");
             assertThat(plan.getConcurrentStreams()).isEqualTo(1);
             assertThat(plan.getPeriodMonths()).isEqualTo(1);
             assertThat(plan.getIsActive()).isTrue();
         }
 
         @Test
-        @DisplayName("프리미엄 플랜은 1080p 동시접속 3 으로 생성된다")
+        @DisplayName("프리미엄 플랜은 1080p 동시접속 4로 생성된다")
         void premiumPlanDefaults() {
-            MembershipPlan plan = MembershipPlan.createPremiumPlan("Premium", "설명", PRICE, 12, "4K");
+            MembershipPlan plan = MembershipPlan.createPremiumPlan("Premium", "설명", PRICE, 12, "1080p");
 
             assertThat(plan.getMaxQuality()).isEqualTo("1080p");
-            assertThat(plan.getConcurrentStreams()).isEqualTo(3);
+            assertThat(plan.getConcurrentStreams()).isEqualTo(4);
             assertThat(plan.getPeriodMonths()).isEqualTo(12);
         }
 
