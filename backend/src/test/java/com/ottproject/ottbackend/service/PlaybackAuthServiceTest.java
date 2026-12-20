@@ -60,7 +60,8 @@ class PlaybackAuthServiceTest {
             assertThat(params[0]).isEqualTo("e=" + expires);
             assertThat(params).hasSize(2);
             assertThat(master.getRawQuery()).doesNotContain("st=");
-            assertThat(params[1]).isEqualTo("sig=" + HlsSignedUrlUtil.generateSignature(master.getPath(), expires, key));
+            assertThat(params[1])
+                    .isEqualTo("sig=" + HlsSignedUrlUtil.generateSignature(master.getPath(), expires, key));
         } finally {
             if (previous == null) {
                 System.clearProperty("secure.link.secret");
