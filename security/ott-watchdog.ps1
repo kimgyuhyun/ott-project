@@ -12,13 +12,13 @@
 #   3) /tmp 내 위장 점(.)폴더에 들어있는 파일(.ICEi-unix/javae 패턴)
 # ============================================================================
 # -Test: 디스코드 알림만 한 번 보내고 종료(웹훅 동작 확인용)
-# -SelfTest: 컨테이너 다운 알림 판정만 시나리오로 돌린다. docker·Discord·상태 파일을 건드리지 않는다.
+# -SelfTest: 컨테이너 다운 및 디스크 경보 판정을 시나리오로 돌린다. docker·Discord·상태 파일을 건드리지 않는다.
 param([switch]$Test, [switch]$SelfTest)
 $ErrorActionPreference = 'Continue'
 $base  = 'C:\solo-project\ott-project\security'
 $log   = Join-Path $base 'watchdog.log'
 $alert = Join-Path $base 'ALERT.txt'
-if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
+if (-not $SelfTest -and -not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
 # Write-Host 여야 한다. Write-Output 이면 이 함수를 부른 함수의 "반환값"에 로그 줄이 섞인다.
 # 2026-08-09: Invoke-ContainerFind 가 exec 실패를 걸러내고 return @() 를 해도, 그 직전 Log 가
 # 뱉은 "EXEC FAILED ..." 문자열이 파이프라인에 남아 함수 반환값이 됐다. 호출부는 그걸 find 결과로
@@ -27,7 +27,7 @@ if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | 
 function Log($m){ $line = "$(Get-Date -Format o)  $m"; Add-Content -Path $log -Value $line -Encoding utf8; Write-Host $line }
 
 # 디스코드 발송은 ott-alert-relay.ps1 과 공유한다($base 와 Log 가 정의된 뒤에 읽어야 한다).
-. (Join-Path $base 'alert-common.ps1')
+if (-not $SelfTest) { . (Join-Path $base 'alert-common.ps1') }
 
 if ($Test) { Send-DiscordAlert ':white_check_mark: OTT 워치독 테스트 알림 — 이 메시지가 보이면 알림 설정 완료!'; Log 'test alert sent'; exit 0 }
 
@@ -98,6 +98,93 @@ function Read-ContainerState($path) {
 }
 function Save-ContainerState($path, $s) { $s | ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $path -Encoding utf8 }
 
+# --- 호스트 C: 디스크 경보 판정 (부수효과 없음) ---
+function Read-DiskState($path) {
+  try {
+    $s = Get-Content -LiteralPath $path -Raw -Encoding utf8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($s.Level -notin @('none','warning','critical') -or $s.Count -notmatch '^\d+$') { return $null }
+    if ($s.BelowSince) { $null = [datetime]$s.BelowSince }
+    if ($s.Level -ne 'none') {
+      if (-not $s.LastAt -or $s.Count -lt 1) { return $null }
+      $null = [datetime]$s.LastAt
+    }
+    return $s
+  } catch { return $null }
+}
+
+function Step-DiskWatch($state, [long]$free, [datetime]$now) {
+  $stamp = $now.ToString('o')
+  $s = [pscustomobject]@{ Level='none'; BelowSince=$null; LastAt=$null; Count=0 }
+  if ($state) {
+    $s.Level = $state.Level
+    $s.BelowSince = $state.BelowSince
+    $s.LastAt = $state.LastAt
+    $s.Count = [int]$state.Count
+  }
+  $alert = $null
+  $detail = 'C: 여유 {0:N2} GiB' -f ($free / 1GB)
+  if ($free -ge 55GB) {
+    if ($s.Level -ne 'none') { $alert = ":white_check_mark: **OTT 호스트 디스크 복구** — $detail" }
+    $s = [pscustomobject]@{ Level='none'; BelowSince=$null; LastAt=$null; Count=0 }
+  } else {
+    if ($free -ge 50GB) { $s.BelowSince = $null }
+    elseif (-not $s.BelowSince) { $s.BelowSince = $stamp }
+    $level = $s.Level
+    if ($free -lt 20GB) { $level = 'critical' }
+    elseif ($level -eq 'none' -and $s.BelowSince -and ($now - [datetime]$s.BelowSince).TotalMinutes -ge 60) { $level = 'warning' }
+    $gap = if ($s.Count -le 1) { $repeatFirstMin } else { $repeatEveryMin }
+    if ($level -ne 'none' -and ($level -ne $s.Level -or ($now - [datetime]$s.LastAt).TotalMinutes -ge $gap)) {
+      $label = if ($free -lt 20GB) { ':rotating_light: **OTT 호스트 디스크 위험**' } else { ':warning: **OTT 호스트 디스크 주의**' }
+      $alert = "$label — $detail"
+      if ($level -ne $s.Level) { $s.Count = 0 }
+      $s.Level = $level
+      $s.Count++
+      $s.LastAt = $stamp
+    }
+  }
+  [pscustomobject]@{ State=$s; Alert=$alert }
+}
+
+function Invoke-DiskSelfTest {
+  $t = [datetime]'2026-12-17T02:00:00'
+  $failed = 0
+  $tmp = [IO.Path]::GetTempFileName()
+  try {
+    Set-Content $tmp '{broken'
+    $broken = Read-DiskState $tmp
+    $first = Step-DiskWatch $broken (49GB) $t
+    $warning = Step-DiskWatch $first.State (49GB) $t.AddMinutes(60)
+    $repeat = Step-DiskWatch $warning.State (49GB) $t.AddMinutes(120)
+    $critical = Step-DiskWatch $warning.State (20GB-1) $t.AddMinutes(65)
+    $recover = Step-DiskWatch $critical.State (55GB) $t.AddMinutes(70)
+    $cases = @(
+      @('깨진 상태', ($null -eq $broken)),
+      @('50GB 경계', (-not (Step-DiskWatch $first.State (50GB) $t.AddMinutes(60)).Alert)),
+      @('20GB 경계', (-not (Step-DiskWatch $null (20GB) $t).Alert)),
+      @('20GB 미만 즉시', ((Step-DiskWatch $null (20GB-1) $t).Alert -match '위험')),
+      @('59분', (-not (Step-DiskWatch $first.State (49GB) $t.AddMinutes(59)).Alert)),
+      @('60분', ($warning.Alert -match '주의')),
+      @('주의에서 위험', ($critical.Alert -match '위험')),
+      @('첫 재알림 59분', (-not (Step-DiskWatch $warning.State (49GB) $t.AddMinutes(119)).Alert)),
+      @('첫 재알림 60분', ($repeat.Alert -match '주의')),
+      @('재알림 5분 뒤', (-not (Step-DiskWatch $repeat.State (49GB) $t.AddMinutes(125)).Alert)),
+      @('6시간 직전', (-not (Step-DiskWatch $repeat.State (49GB) $t.AddMinutes(479)).Alert)),
+      @('6시간', ((Step-DiskWatch $repeat.State (49GB) $t.AddMinutes(480)).Alert -match '주의')),
+      @('55GB 미만', (-not (Step-DiskWatch $critical.State (55GB-1) $t.AddMinutes(70)).Alert)),
+      @('55GB 복구', ($recover.Alert -match '복구')),
+      @('복구 한 번', (-not (Step-DiskWatch $recover.State (55GB) $t.AddMinutes(75)).Alert))
+    )
+    Save-ContainerState $tmp $repeat.State
+    $cases += ,@('상태 파일 왕복', (-not (Step-DiskWatch (Read-DiskState $tmp) (49GB) $t.AddMinutes(125)).Alert))
+    foreach ($c in $cases) {
+      if (-not $c[1]) { $failed++ }
+      Write-Host "$(if ($c[1]) {'PASS'} else {'FAIL'})  디스크 $($c[0])"
+    }
+    Write-Host "디스크 실패 $failed / $($cases.Count)"
+  } finally { Remove-Item $tmp -Force }
+  $failed
+}
+
 function Invoke-SelfTest {
   $t0 = [datetime]'2026-12-17T02:00:00'
   function Al($name, $sinceMin, $lastMin, $count) {
@@ -142,7 +229,7 @@ function Invoke-SelfTest {
   Write-Host "실패 $failed / $($cases.Count + 1)"
   $failed
 }
-if ($SelfTest) { exit (Invoke-SelfTest) }
+if ($SelfTest) { exit ((Invoke-SelfTest) + (Invoke-DiskSelfTest)) }
 
 # docker CLI 는 "OCI runtime exec failed: ..." 를 stderr 가 아니라 stdout 으로 낸다. 그래서
 # exec 자체가 실패하면 그 에러 문구가 find 결과인 척 담겨 멀쩡한 컨테이너를 침해로 오탐한다.
@@ -208,6 +295,15 @@ foreach ($n in $watch.Notes)  { Log $n }
 foreach ($m in $watch.Alerts) { Send-DiscordAlert $m }
 Save-ContainerState $cstate $watch.State
 if (-not $down) { Log "OK  all $($expected.Count) containers running" }
+
+# === 호스트 디스크 점검 =======================================================
+try {
+  $diskState = Join-Path $base 'disk.state'
+  $free = [IO.DriveInfo]::new('C:').AvailableFreeSpace
+  $disk = Step-DiskWatch (Read-DiskState $diskState) $free (Get-Date)
+  if ($disk.Alert) { Log $disk.Alert; Send-DiscordAlert $disk.Alert }
+  $disk.State | ConvertTo-Json -Compress | Set-Content -LiteralPath $diskState -Encoding utf8 -ErrorAction Stop
+} catch { Log "DISK CHECK FAILED: $($_.Exception.Message)" }
 
 foreach ($c in $targets) {
   $running = (& docker inspect -f '{{.State.Running}}' $c 2>$null)
