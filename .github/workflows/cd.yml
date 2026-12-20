@@ -389,4 +389,7 @@ jobs:
           Write-Host 'frontend egress: BLOCKED (verified against a working control)'
 
           try { docker image prune -f --filter "until=168h" 2>$null | Out-Null } catch {}
+          try { .\.github\scripts\prune-deploy-images.ps1 -Owner $owner -DeployedSha $sha }
+          catch { Write-Warning "Image retention: $($_.Exception.Message)" }
+          finally { $global:LASTEXITCODE = 0 }
           Write-Host '=== CD END (secure) ==='
