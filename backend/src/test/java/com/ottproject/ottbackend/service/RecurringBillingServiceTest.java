@@ -316,7 +316,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pending));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pending));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -345,7 +345,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -402,7 +402,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_backup"), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -459,7 +459,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_backup"), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -610,7 +610,7 @@ class RecurringBillingServiceTest {
         charge.providerPaymentId = "imp_canceled";
         charge.paidAt = now;
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(payment));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(payment));
 
         service.finishCharge(SUB_ID, RecurringBillingService.ChargeOutcome.charged(PAYMENT_ID, charge), now);
 
@@ -644,7 +644,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.runRecurringBilling();
 
@@ -685,7 +685,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.runRecurringBilling();
 

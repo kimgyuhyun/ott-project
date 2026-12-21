@@ -717,6 +717,16 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             }
         }
 
+        // 정기결제 재청구는 원래 구독에 반영해야 한다. 아래 분기는 체크아웃 전제라 성공이면 새 구독을 만들고,
+        // 실패·취소면 이 결제와 무관한 사용자의 활성 구독을 바꾼다(applyReconcileResult 와 같은 이유).
+        if (RebillMerchantUid.isRebill(payment.getProviderSessionId())
+                && (event.status == PaymentStatus.SUCCEEDED
+                        || event.status == PaymentStatus.FAILED
+                        || event.status == PaymentStatus.CANCELED)) {
+            recurringBillingService.applyRebillWebhook(payment, event, ts);
+            return;
+        }
+
         if (event.status == PaymentStatus.SUCCEEDED) { // 성공
             // 공통 확정 로직으로 수렴(웹훅·클라이언트 확정·대사 배치가 동일 경로 사용, 멱등)
             markSucceededAndProvision(payment, event.providerPaymentId, event.receiptUrl, ts);
