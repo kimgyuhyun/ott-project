@@ -68,21 +68,25 @@ public class BillingAttemptRecorder {
     }
 
     /**
-     * 선점된 merchant_uid 가 "이미 거절된 시도"인지 확인
+     * 선점된 merchant_uid 가 "결제되지 않은 채 끝난 시도"인지 확인
      *
-     * - openAttempt 가 중복으로 막혔을 때, 두 경우를 구분해야 한다.
+     * - openAttempt 가 중복으로 막혔을 때, 세 경우를 구분해야 한다.
      *   1) PENDING/SUCCEEDED: 다른 배달이 지금 처리 중이거나 이미 청구됐다 → 중단해야 한다.
      *   2) FAILED: 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊긴 것이다(롤링 배포 중 재배달 등).
      *      → 다음 결제수단으로 이어가야 한다. 여기서 같이 중단하면 폴백이 영원히 1번 수단에서 막혀
      *      스윕이 몇 번을 돌아도 같은 지점에서 멈추고 구독이 고착된다.
+     *   3) CANCELED: 응답을 받지 못한 시도를 대사가 결제사에 확인해 "결제 기록 없음"으로 닫은 것이다.
+     *      승인되지 않았음이 확인됐으므로 2)와 같이 이어간다. 여기서 중단하면 결제사 장애를 한 번 겪은 구독은
+     *      같은 merchant_uid 에서 매번 멈춰 다시는 청구되지 않는다.
      *
      * - 별도 트랜잭션인 이유: 삽입이 제약 위반으로 실패하면 그 트랜잭션은 이미 abort 상태라
      *   같은 트랜잭션에서 이어서 조회하면 "current transaction is aborted" 가 난다.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
-    public boolean isAlreadyDeclined(String merchantUid) {
+    public boolean isClosedWithoutPayment(String merchantUid) {
         Payment existing = paymentQueryMapper.findByProviderSessionId(merchantUid);
-        return existing != null && existing.getStatus() == PaymentStatus.FAILED;
+        return existing != null
+                && (existing.getStatus() == PaymentStatus.FAILED || existing.getStatus() == PaymentStatus.CANCELED);
     }
 
     /**

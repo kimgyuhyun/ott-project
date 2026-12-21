@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
@@ -242,6 +242,41 @@ class SubscriptionSettlementTest {
         assertThat(recurringBillingService.prepareSweep(subscriptionId)).isNull();
     }
 
+    // ===== 결과 불명으로 닫힌 재청구 =====
+
+    @Test
+    @DisplayName("결제사 장애로 CANCELED 로 닫힌 재청구는 끝난 시도로 보고 던닝으로 이어간다")
+    void expiredUnknownCharge_continuesDunning() {
+        Long userId = expiredSubscriber("outage@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        paymentCommandService.expireUnpaidPending(rebillPayment(userId), LocalDateTime.now()); // 24시간 뒤 대사가 닫는다
+
+        recurringBillingService.runRecurringBilling();
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(sub.get("status")).isEqualTo("PAST_DUE");
+        assertThat(sub.get("retry_count")).isEqualTo(1);
+
+        givenCharge(() -> {}); // 결제사가 복구됐다
+        recurringBillingService.retryBilling((Long) sub.get("id"), 1);
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("결과를 아직 모르는 재청구(PENDING)가 있으면 다시 청구하지 않고 구독도 바꾸지 않는다")
+    void pendingUnknownCharge_stopsSweep() {
+        Long userId = expiredSubscriber("pending@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Map<String, Object> before = subscription(userId);
+
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).isEqualTo(1);
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test
@@ -314,26 +349,27 @@ class SubscriptionSettlementTest {
 
     /** 결제사가 청구를 승인한다. duringCall 은 결제사가 처리하는 동안(응답이 돌아오기 전에) 일어나는 일이다. */
     private void givenCharge(Runnable duringCall) {
-        given(paymentGateway.chargeWithSavedMethod(
-                        anyString(), anyString(), anyString(), anyLong(), anyString(), any()))
-                .willAnswer(inv -> {
+        // given(mock.호출()) 형태로 다시 스텁하면 앞선 스텁이 한 번 실행돼 charges 가 오른다
+        willAnswer(inv -> {
                     charges.incrementAndGet();
                     duringCall.run();
                     PaymentGateway.ChargeResult result = new PaymentGateway.ChargeResult();
                     result.providerPaymentId = "imp_1";
                     result.paidAt = LocalDateTime.now();
                     return result;
-                });
+                })
+                .given(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
     }
 
     private void givenChargeTimesOut() {
-        given(paymentGateway.chargeWithSavedMethod(
-                        anyString(), anyString(), anyString(), anyLong(), anyString(), any()))
-                .willAnswer(inv -> {
+        willAnswer(inv -> {
                     charges.incrementAndGet();
                     throw new PaymentGateway.ChargeException(
                             PaymentGateway.FailureType.AMBIGUOUS, "NO_RESPONSE", "응답 없음");
-                });
+                })
+                .given(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
     }
 
     /** 선재검증을 통과한 웹훅이 상태에 반영되는 지점을 그대로 부른다 */

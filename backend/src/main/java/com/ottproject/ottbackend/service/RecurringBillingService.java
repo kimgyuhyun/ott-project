@@ -374,15 +374,15 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 paymentId = attemptRecorder.openAttempt(
                         plan.userId(), plan.planId(), method.getId(), merchantUid, new Money(plan.amount(), currency));
             } catch (DataIntegrityViolationException dup) {
-                if (attemptRecorder.isAlreadyDeclined(merchantUid)) {
-                    // 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊긴 것이다(재배달/스윕 재진입).
-                    // 여기서 중단하면 폴백이 영원히 이 수단에서 막혀 구독이 고착된다.
+                if (attemptRecorder.isClosedWithoutPayment(merchantUid)) {
+                    // 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊겼거나(재배달/스윕 재진입), 응답을 못 받은 시도를
+                    // 대사가 미결제로 닫은 것이다. 여기서 중단하면 폴백이 영원히 이 수단에서 막혀 구독이 고착된다.
                     log.info(
-                            "이미 거절된 결제수단 건너뜀 - subscriptionId: {}, merchantUid: {}",
+                            "결제되지 않은 채 끝난 시도 건너뜀 - subscriptionId: {}, merchantUid: {}",
                             plan.subscriptionId(),
                             merchantUid);
-                    lastErrorCode = "ALREADY_DECLINED";
-                    lastErrorMessage = "이전 실행에서 거절된 결제수단";
+                    lastErrorCode = "ALREADY_CLOSED";
+                    lastErrorMessage = "이전 실행에서 결제되지 않은 채 끝난 시도";
                     continue;
                 }
                 // 같은 시도가 지금 진행 중이거나 이미 청구됐다 = 중복 배달. 멈추지 않으면 그게 이중 청구다.

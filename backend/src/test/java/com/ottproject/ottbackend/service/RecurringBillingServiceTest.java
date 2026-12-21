@@ -367,7 +367,7 @@ class RecurringBillingServiceTest {
                 .willReturn(List.of(card));
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
-        given(attemptRecorder.isAlreadyDeclined(anyString())).willReturn(false); // 아직 진행 중인 시도
+        given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(false); // 아직 진행 중인 시도
 
         service.retryBilling(SUB_ID, 1);
 
@@ -397,7 +397,7 @@ class RecurringBillingServiceTest {
                 .willReturn(List.of(primary, backup));
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(100L), anyString(), any(Money.class)))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
-        given(attemptRecorder.isAlreadyDeclined(anyString())).willReturn(true); // 이미 FAILED 로 닫힌 시도
+        given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(true); // 이미 FAILED 로 닫힌 시도
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(200L), anyString(), any(Money.class)))
                 .willReturn(PAYMENT_ID);
         given(paymentGateway.chargeWithSavedMethod(
