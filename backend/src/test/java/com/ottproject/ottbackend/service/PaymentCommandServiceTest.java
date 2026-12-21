@@ -60,7 +60,7 @@ import org.springframework.web.server.ResponseStatusException;
  * - 금액이 결제 레코드와 다르면 거부한다 — 위조/변조 웹훅 방어
  * - FAILED → 결제 FAILED + 활성 구독 PAST_DUE(재시도는 배치가 수행)
  * - CANCELED → 자동갱신 중단 + 말일 해지 예약(즉시 해지 아님)
- * - REFUNDED → 결제 REFUNDED + 구독 즉시 해지(정책)
+ * - REFUNDED → 결제 REFUNDED + 그 결제의 기간 차감, 남은 기간이 없으면 구독 즉시 해지(정책)
  *
  * SUCCEEDED 는 markSucceededAndProvision(구독 프로비저닝/아웃박스)으로 수렴한다.
  * private 이라 applyWebhookEvent(SUCCEEDED) 경유로 검증한다(가시성 완화 불필요).
@@ -263,9 +263,9 @@ class PaymentCommandServiceTest {
     }
 
     @Test
-    @DisplayName("REFUNDED 웹훅 - 환불 금액 기록 + 구독 즉시 해지(정책)")
+    @DisplayName("REFUNDED 웹훅 - 환불 금액 기록 + 남은 기간이 없으면 구독 즉시 해지(정책)")
     void refundedRecordsAmountAndCancelsImmediately() {
-        Payment payment = pendingPayment();
+        Payment payment = succeededPaymentPaidDaysAgo(3);
         MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));

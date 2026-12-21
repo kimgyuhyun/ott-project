@@ -77,6 +77,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * - 결제 1건은 구독 기간을 정확히 한 번만 바꾼다. 확정 경로(배치·웹훅·대사)의 도착 순서와 무관하다.
  * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
  * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
+ * - 결제 1건을 환불하면 그 결제가 준 것(기간 또는 플랜)만 한 번 되돌린다.
  * - 같은 차액을 두 번 내면 두 번째는 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
  *
  * 왜 서비스를 모두 실물로 두나
@@ -668,6 +669,144 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 결제 1건 환불 =====
+
+    /** 환불이 확정되는 경로. 아임포트는 환불을 cancelled 웹훅(CANCELED)으로도 알린다. */
+    enum RefundPath {
+        API,
+        REFUNDED_WEBHOOK,
+        CANCELED_WEBHOOK
+    }
+
+    private void refund(RefundPath path, Long paymentId) {
+        switch (path) {
+            case API -> paymentCommandService.confirmRefunded(paymentId, BASIC_PRICE, LocalDateTime.now());
+            case REFUNDED_WEBHOOK -> webhook(paymentId, PaymentStatus.REFUNDED);
+            case CANCELED_WEBHOOK -> webhook(paymentId, PaymentStatus.CANCELED);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("두 달을 결제하고 한 건을 환불하면 한 달만 줄고, 환불 통지가 경로마다 다시 와도 한 번만 줄어든다")
+    void refundingOneOfTwoPayments_deductsOnlyItsPeriod(RefundPath first) {
+        Long userId = subscriber("refund-one@example.com");
+        LocalDateTime oneMonth = endAt(userId);
+        checkoutPayment(userId, "SUCCEEDED");
+        subscribe(userId, basic);
+        Long second = checkoutPayment(userId, "SUCCEEDED");
+
+        refund(first, second);
+        for (RefundPath again : RefundPath.values()) {
+            refund(again, second);
+        }
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(sub.get("status")).isEqualTo("ACTIVE");
+        assertThat(sub.get("auto_renew")).isEqualTo(true);
+        assertThat(sub.get("cancel_at_period_end")).isEqualTo(false);
+        // 말일 보정(1/31 + 1개월 = 2/28) 때문에 더했다 뺀 날짜는 최대 3일 이르다
+        assertThat(endAt(userId)).isBetween(oneMonth.minusDays(3), oneMonth);
+        assertThat(sub.get("next_billing_at")).isEqualTo(sub.get("end_at"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("남은 기간이 없는 환불은 구독을 즉시 해지한다")
+    void refundingOnlyPayment_cancelsImmediately(RefundPath path) {
+        Long userId = subscriber("refund-only@example.com");
+        Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+
+        refund(path, paymentId);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId).get("status")).isEqualTo("CANCELED");
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(false);
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("재청구 결제를 환불하면 그 결제가 연장한 구독에서 그 기간만 줄어든다")
+    void refundingRebill_deductsFromBilledSubscription(RefundPath path) {
+        Long userId = expiredSubscriber("refund-rebill@example.com");
+        recurringBillingService.runRecurringBilling();
+        subscribe(userId, basic); // 재청구 한 달 + 직접 결제 한 달
+        LocalDateTime twoMonths = endAt(userId);
+
+        refund(path, rebillPayment(userId));
+
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("REFUNDED");
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(endAt(userId)).isEqualTo(twoMonths.minusMonths(1));
+    }
+
+    @Test
+    @DisplayName("환불 확정과 환불 웹훅이 겹쳐도 기간은 한 번만 줄어든다")
+    void concurrentRefundConfirmations_deductOnce() throws Exception {
+        Long userId = subscriber("refund-race@example.com");
+        subscribe(userId, basic);
+        subscribe(userId, basic);
+        LocalDateTime threeMonths = endAt(userId);
+        Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                // 먼저 온 확정을 결제 행을 바꾼 뒤 구독 행 앞에 세워 두고, 그 사이에 두 번째 통지를 보낸다
+                jdbcTemplate.queryForList("SELECT id FROM subscriptions WHERE user_id = ? FOR UPDATE", userId);
+                Future<?> confirm = pool.submit(() -> refund(RefundPath.API, paymentId));
+                awaitLockWaiters(1);
+                Future<?> webhook = pool.submit(() -> refund(RefundPath.REFUNDED_WEBHOOK, paymentId));
+                awaitLockWaiters(2);
+                return List.of(confirm, webhook);
+            });
+            for (Future<?> each : running) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(endAt(userId)).isEqualTo(threeMonths.minusMonths(1));
+    }
+
+    @Test
+    @DisplayName("차액 결제를 환불하면 기간은 그대로 두고 올리기 전 플랜으로 되돌린다")
+    void refundingProration_revertsPlanOnly() {
+        Long userId = subscriber("refund-proration@example.com");
+        LocalDateTime before = endAt(userId);
+        Long paymentId = prorationCheckout(userId);
+        completeProration(userId, paymentId, "imp_1");
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(premium);
+
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(true);
+        assertThat(endAt(userId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("관리자 보정은 다른 결제로 낸 기간이 남은 구독과 차액만 환불된 구독을 해지하지 않는다")
+    void adminRepair_keepsSubscriptionStillPaidFor() {
+        Long partlyRefunded = subscriber("admin-partial@example.com");
+        checkoutPayment(partlyRefunded, "SUCCEEDED");
+        subscribe(partlyRefunded, basic);
+        refund(RefundPath.API, checkoutPayment(partlyRefunded, "SUCCEEDED"));
+        Long prorationRefunded = subscriber("admin-proration@example.com");
+        Long paymentId = prorationCheckout(prorationRefunded);
+        completeProration(prorationRefunded, paymentId, "imp_1");
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+
+        assertThat(adminSubscriptionService.cancelSubscriptionsForRefundedPayments())
+                .isZero();
+
+        assertThat(subscription(partlyRefunded).get("status")).isEqualTo("ACTIVE");
+        assertThat(subscription(prorationRefunded).get("status")).isEqualTo("ACTIVE");
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test
@@ -762,6 +901,20 @@ class SubscriptionSettlementTest {
             }
             if (System.nanoTime() > deadline) {
                 throw new IllegalStateException("락 대기도 종료도 관측되지 않았다");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+    }
+
+    /** 행 락을 기다리는 세션이 count 개가 될 때까지 기다린다. */
+    private void awaitLockWaiters(int count) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4); // 서비스의 락 대기 상한(5초)보다 짧아야 한다
+        while (observer()
+                        .queryForObject(
+                                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'", Integer.class)
+                < count) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("락 대기 " + count + "건이 관측되지 않았다");
             }
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
         }

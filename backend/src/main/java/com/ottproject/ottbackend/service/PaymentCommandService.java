@@ -1,6 +1,7 @@
 package com.ottproject.ottbackend.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentCheckoutCreateRequestDto;
@@ -9,6 +10,7 @@ import com.ottproject.ottbackend.dto.PaymentSucceededEventDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.entity.IdempotencyKey;
 import com.ottproject.ottbackend.entity.MembershipPlan;
+import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Money;
 import com.ottproject.ottbackend.entity.OutboxEvent;
 import com.ottproject.ottbackend.entity.Payment;
@@ -720,6 +722,22 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             }
         }
 
+        // 아임포트는 전액 환불도 cancelled 로 알린다. 이미 확정된 결제의 취소는 환불이므로 환불과 같은 처리로 모은다.
+        // 취소로 처리하면 방금 환불한 결제가 CANCELED 로 덮이고, 다른 결제로 낸 구독에 해지가 예약된다.
+        if (event.status == PaymentStatus.REFUNDED
+                || (event.status == PaymentStatus.CANCELED
+                        && (payment.getStatus() == PaymentStatus.SUCCEEDED
+                                || payment.getStatus() == PaymentStatus.REFUNDED))) {
+            applyRefund(
+                    payment,
+                    event.amount != null
+                            ? event.amount.longValue()
+                            : payment.getPrice().getAmount(),
+                    ts,
+                    ts);
+            return;
+        }
+
         // 정기결제 재청구는 원래 구독에 반영해야 한다. 아래 분기는 체크아웃 전제라 성공이면 새 구독을 만들고,
         // 실패·취소면 이 결제와 무관한 사용자의 활성 구독을 바꾼다(applyReconcileResult 와 같은 이유).
         if (RebillMerchantUid.isRebill(payment.getProviderSessionId())
@@ -749,14 +767,6 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                     .findActiveEffectiveByUserForUpdate(
                             payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
                     .ifPresent(sub -> sub.scheduleCancellationAtPeriodEnd()); // 자동갱신 중단 + 말일 해지 예약
-
-        } else if (event.status == PaymentStatus.REFUNDED) { // 환불
-            payment.applyGatewayRefund(event.amount, ts); // 상태 + 환불 시각 + 금액
-            // 구독 전이: 환불 시 즉시 해지 처리(정책)
-            subscriptionRepository
-                    .findActiveEffectiveByUserForUpdate(
-                            payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
-                    .ifPresent(sub -> sub.applyImmediateCancellation(ts)); // 즉시 해지 + 해지 시각 + 자동갱신 중단
 
         } else { // 방어
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 이벤트 상태입니다."); // 400
@@ -868,12 +878,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      *
      * 이 락이 무엇을 막고 무엇을 막지 않는지
      * - 환불 API 경로의 중복은 이 락이 아니라 1단계의 결정적 멱등키가 막는다. 락은 PG 호출 뒤에 걸리므로
-     *   이미 나간 호출을 되돌리지 못한다. 여기 락의 몫은 확정 순서를 잡는 것뿐이다.
-     * - 남는 경쟁 상대는 REFUNDED 웹훅(applyWebhookEvent)이다. 그쪽은 환불 멱등키를 지나지 않고
-     *   같은 행에 같은 전이를 쓰므로, 두 경로를 직렬화하는 것은 payments 행 락뿐이다.
-     * - 다만 웹훅 경로는 상태 가드 없이 덮어쓰기 때문에 락이 있으나 없으나 최종 값이 같다. 그래서
-     *   이 락은 RefundIdempotencyTest 로 검증되지 않는다(제거해도 테스트가 통과한다). 정본 확정 형태와의
-     *   일관성, 그리고 위 "이미 REFUNDED 면 return" 가드가 의미를 갖게 하려고 남긴다.
+     *   이미 나간 호출을 되돌리지 못한다.
+     * - 남는 경쟁 상대는 환불 웹훅(applyWebhookEvent)이다. 그쪽은 환불 멱등키를 지나지 않으므로 두 경로를
+     *   직렬화하는 것은 payments 행 락뿐이다. 락이 없으면 둘 다 "아직 환불 전"으로 보고 구독 기간을 두 번 뺀다.
      */
     @Transactional
     public void confirmRefunded(Long paymentId, long refundedAmount, LocalDateTime refundedAt) {
@@ -881,38 +888,115 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         Payment payment = paymentRepository
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제가 존재하지 않습니다.")); // 400
-        // ⚠ 아래 "이미 REFUNDED 면 return" 가드보다 앞에서 전이해야 한다. 뒤에 두면 REFUNDED 웹훅이 먼저
+        // ⚠ applyRefund 의 "이미 REFUNDED 면 return" 가드보다 앞에서 전이해야 한다. 뒤에 두면 환불 웹훅이 먼저
         // 도착한 결제의 키가 영원히 CLAIMED 로 남아 대사 배치가 매번 게이트웨이를 역조회한다.
-        Optional<IdempotencyKey> refundKey = idempotencyKeyRepository.findByKeyValue(refundIdempotencyKey(paymentId));
-        refundKey.ifPresent(IdempotencyKey::markConfirmed);
-        if (payment.getStatus() == PaymentStatus.REFUNDED) { // 이미 반영됨(멱등, 락 아래에서 재확인된 상태)
+        idempotencyKeyRepository
+                .findByKeyValue(refundIdempotencyKey(paymentId))
+                .ifPresent(IdempotencyKey::markConfirmed);
+        applyRefund(payment, refundedAmount, refundedAt, LocalDateTime.now());
+    }
+
+    /**
+     * 환불 반영(공통) — 결제를 REFUNDED 로 바꾸고, 그 결제가 구독에 준 것만 되돌린다.
+     * - 구독에는 다른 결제로 낸 기간이 함께 들어 있을 수 있다. 통째로 해지하면 환불하지 않은 결제의 기간까지 사라진다.
+     * - 기간을 준 결제(체크아웃·재청구): 그 결제의 플랜 기간만큼 뺀다. 남는 기간이 없으면 즉시 해지한다.
+     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 단, 이중 납부 환불은 구독에 반영된 적이 없어 제외한다.
+     * - 확정된 적 없는 결제(SUCCEEDED 가 아님)는 구독에 준 것이 없으므로 결제 상태만 바꾼다.
+     *
+     * 호출자는 payments 행을 잠근 채로 들어와야 한다. 환불 통지는 API 확정·웹훅·대사로 여러 번 오고, 한 번만 빼는
+     * 근거가 이 락과 아래 REFUNDED 가드다.
+     */
+    private void applyRefund(Payment payment, long refundedAmount, LocalDateTime refundedAt, LocalDateTime now) {
+        if (payment.getStatus() == PaymentStatus.REFUNDED) { // 이미 반영됨
             return;
         }
-        // 전액 환불: 상태 + 환불 금액 + 환불 시각을 함께 확정
-        payment.applyGatewayRefund(refundedAmount, refundedAt);
-        paymentRepository.save(payment); // 저장
-
-        if (refundKey.filter(PaymentCommandService::isDuplicateProrationRefund).isPresent()) {
-            // 이중 납부 환불이다. 이 결제는 구독에 아무것도 반영하지 않았으므로 되돌릴 것도 없다.
-            log.info("이중 납부 환불 성공 - paymentId: {}", paymentId);
-            return;
+        boolean provisioned = payment.getStatus() == PaymentStatus.SUCCEEDED
+                && idempotencyKeyRepository
+                        .findByKeyValue(refundIdempotencyKey(payment.getId()))
+                        .filter(PaymentCommandService::isDuplicateProrationRefund)
+                        .isEmpty();
+        payment.applyGatewayRefund(refundedAmount, refundedAt); // 상태 + 환불 금액 + 환불 시각
+        paymentRepository.save(payment);
+        if (provisioned) {
+            findSubscriptionPaidBy(payment, now).ifPresent(sub -> {
+                if (isProration(payment)) {
+                    revertProrationUpgrade(payment, sub);
+                } else {
+                    deductRefundedPeriod(payment, sub, now);
+                }
+            });
         }
-
-        // 환불 시 멤버십 구독 즉시 해지
-        Long ownerId = payment.getUser().getId();
-        LocalDateTime now = LocalDateTime.now();
-        subscriptionRepository
-                .findActiveEffectiveByUserForUpdate(ownerId, MembershipSubscriptionStatus.ACTIVE, now)
-                .ifPresent(sub -> {
-                    sub.applyImmediateCancellation(now); // 즉시 해지 + 해지 시각 + 자동갱신 중단
-                    subscriptionRepository.save(sub);
-                    log.info("환불로 인한 멤버십 구독 해지 - userId: {}, subscriptionId: {}", ownerId, sub.getId());
-                });
-
         log.info(
                 "환불 성공 - paymentId: {}, imp_uid: {}",
                 payment.getId(),
                 logPaymentReference(payment.getProviderPaymentId()));
+    }
+
+    /** 이 결제가 반영된 구독을 잠그고 읽는다. 재청구는 merchant_uid 가 구독을 가리키고, 나머지는 현재 유효한 구독이다. */
+    private Optional<MembershipSubscription> findSubscriptionPaidBy(Payment payment, LocalDateTime now) {
+        Long billedSubscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
+        if (billedSubscriptionId != null) {
+            return subscriptionRepository
+                    .findByIdForUpdateWaiting(billedSubscriptionId)
+                    .filter(sub -> sub.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                            || sub.getStatus() == MembershipSubscriptionStatus.PAST_DUE);
+        }
+        return subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, now);
+    }
+
+    private void deductRefundedPeriod(Payment payment, MembershipSubscription sub, LocalDateTime now) {
+        LocalDateTime remainingEnd = sub.getEndAt() == null
+                ? null
+                : sub.getEndAt().minusMonths(payment.getMembershipPlan().getPeriodMonths());
+        if (remainingEnd != null && remainingEnd.isAfter(now)) {
+            sub.shortenTo(remainingEnd);
+            log.info("환불로 구독 기간 차감 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+        } else { // 남는 기간이 없다(무기한 구독은 뺄 기간을 정의할 수 없어 함께 해지한다)
+            sub.applyImmediateCancellation(now); // 즉시 해지 + 해지 시각 + 자동갱신 중단
+            log.info("환불로 구독 해지 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+        }
+        subscriptionRepository.save(sub);
+    }
+
+    private void revertProrationUpgrade(Payment payment, MembershipSubscription sub) {
+        Optional<MembershipPlan> previous = previousPlanCodeOf(payment).flatMap(membershipPlanRepository::findByCode);
+        if (previous.isEmpty()) { // 돈은 이미 돌려줬으므로 환불 확정은 막지 않고, 사람이 플랜을 맞추도록 남긴다
+            log.error("차액 환불 - 되돌릴 플랜을 찾을 수 없음, paymentId: {}, subscriptionId: {}", payment.getId(), sub.getId());
+            return;
+        }
+        if (sub.getMembershipPlan().getPrice().getAmount()
+                <= previous.get().getPrice().getAmount()) {
+            return; // 그사이 더 낮은 플랜으로 바뀌었다. 되돌리면 환불이 플랜을 올리게 된다
+        }
+        sub.changePlanTo(previous.get());
+        subscriptionRepository.save(sub);
+        log.info("차액 환불로 플랜 되돌림 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+    }
+
+    /** 차액 결제 메타데이터에 남긴 올리기 전 플랜 코드(ProrationPaymentService 가 결제창을 열 때 기록한다). */
+    private Optional<String> previousPlanCodeOf(Payment payment) {
+        try {
+            return Optional.ofNullable(payment.getMetadata())
+                    .map(metadata ->
+                            readMetadata(metadata).path("currentPlanCode").asText(null));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    private JsonNode readMetadata(String metadata) {
+        try {
+            return objectMapper.readTree(metadata);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("결제 메타데이터를 읽을 수 없습니다.", e);
+        }
+    }
+
+    /** 플랜 업그레이드 차액 결제인지 판별한다. 이 결제는 구독 기간을 주지 않는다. */
+    static boolean isProration(Payment payment) {
+        return payment.getProviderSessionId() != null
+                && payment.getProviderSessionId().startsWith("proration_");
     }
 
     /**

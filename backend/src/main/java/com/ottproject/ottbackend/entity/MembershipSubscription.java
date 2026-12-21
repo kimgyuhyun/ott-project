@@ -189,6 +189,18 @@ public class MembershipSubscription { // 멤버쉽 구독
         this.lastErrorMessage = null;
     }
 
+    /**
+     * 환불한 결제의 기간 차감 — 종료일과 다음 청구일을 함께 당긴다.
+     * - 하나만 당기면 이용 기간이 끝났는데 청구되지 않거나, 이용 기간이 남았는데 다시 청구된다.
+     */
+    public void shortenTo(LocalDateTime newEndAt) {
+        if (newEndAt == null) {
+            throw new IllegalArgumentException("종료 시각은 필수입니다.");
+        }
+        this.endAt = newEndAt;
+        this.nextBillingAt = newEndAt;
+    }
+
     // ===== 던닝(정기결제 재시도) =====
 
     /**
