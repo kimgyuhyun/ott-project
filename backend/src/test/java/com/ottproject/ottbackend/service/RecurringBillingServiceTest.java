@@ -118,6 +118,7 @@ class RecurringBillingServiceTest {
                 LocalDateTime.now().plusDays(10));
         ReflectionTestUtils.setField(sub, "id", SUB_ID); // PK 는 영속화가 채우는 값이라 테스트에서만 주입
         sub.recordDeclinedCharge(LocalDateTime.now(), "CARD_DECLINED", "1차 청구 실패"); // → PAST_DUE, retryCount=1
+        sub.scheduleNextBillingAt(LocalDateTime.now().minusMinutes(1)); // 청구일이 도래해 배치 대상이다
 
         // retryBilling 은 단계마다 트랜잭션 경계를 만들려고 자기 자신을 프록시로 호출한다.
         // 단위 테스트에는 프록시가 없으므로 자기 참조를 직접 꽂아준다(트랜잭션은 어차피 no-op).

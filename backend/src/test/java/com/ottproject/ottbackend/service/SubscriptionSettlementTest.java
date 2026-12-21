@@ -226,6 +226,22 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 배치가 뽑은 목록과 실제 상태의 차이 =====
+
+    @Test
+    @DisplayName("배치가 대상 목록을 뽑은 뒤 다른 경로가 갱신한 구독은 청구 계획을 만들지 않는다")
+    void sweepSkipsSubscriptionRenewedAfterSelection() {
+        Long userId = expiredSubscriber("stale-list@example.com");
+        Long subscriptionId = (Long) subscription(userId).get("id");
+        assertThat(recurringBillingService.prepareSweep(subscriptionId))
+                .as("재현 전제: 도래한 구독은 계획이 나온다")
+                .isNotNull();
+
+        subscribe(userId, basic); // 목록에는 남아 있지만 이미 갱신됐다
+
+        assertThat(recurringBillingService.prepareSweep(subscriptionId)).isNull();
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test

@@ -308,6 +308,12 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 || sub.isCancelAtPeriodEnd()) {
             return null;
         }
+        // 대상 목록은 배치 시작 때 한 번 뽑는다. 앞 구독들을 청구하는 동안 재결제나 MQ 재시도가 이 구독을 갱신했으면
+        // 다음 청구일이 미래로 옮겨져 있다. 여기서 다시 보지 않으면 방금 낸 기간을 새 merchant_uid 로 또 청구한다.
+        if (sub.getNextBillingAt() == null || sub.getNextBillingAt().isAfter(LocalDateTime.now())) {
+            log.info("청구일이 아직 도래하지 않아 건너뜀 - subscriptionId: {}", subscriptionId);
+            return null;
+        }
         ChargePlan plan = planFor(sub);
         if (plan == null) { // 주기 앵커 없음
             sub.markPastDue(); // 연체 전환(시도가 없었으므로 카운트는 그대로)
