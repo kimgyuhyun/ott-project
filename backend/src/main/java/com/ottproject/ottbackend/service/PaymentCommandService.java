@@ -64,7 +64,7 @@ import org.springframework.web.server.ResponseStatusException;
  * - parseWebhookPayload: 웹훅 페이로드 파싱
  * - checkout: 체크아웃 세션 생성(멱등키 선삽입으로 중복 차단)
  * - applyWebhookEvent: SUCCEEDED/FAILED/CANCELED/REFUNDED 상태 전이 및 구독 반영
- * - refundIfEligible: 24시간·시청<300초 정책 검증 후 환불 실행
+ * - refundIfEligible: 7일 이내·미시청 정책 검증 후 환불 실행
  *
  * 결제 확정의 이중 지급 방어 구조
  * - 확정 경로는 셋이다: 클라 확정(completePayment) / 웹훅(applyWebhookEvent) / 대사 배치(reconcilePending).
