@@ -60,6 +60,7 @@ public interface PaymentGateway { // 게이트웨이 추상화 시작
     /**
      * 환불 요청
      * - 전액 또는 일부 환불 처리 후 결과 반환
+     * - 게이트웨이가 거절했거나 결과를 모르면 예외를 던진다. 정상 반환은 환불이 접수됐다는 뜻이다.
      */
     RefundResult issueRefund(String providerPaymentId, long amount); // 환불 실행 시그니처
 
