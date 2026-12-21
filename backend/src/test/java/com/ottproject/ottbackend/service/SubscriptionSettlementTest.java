@@ -1,16 +1,21 @@
 package com.ottproject.ottbackend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.willAnswer;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
+import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
 import com.ottproject.ottbackend.entity.MembershipPlan;
+import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Money;
 import com.ottproject.ottbackend.entity.PaymentMethod;
 import com.ottproject.ottbackend.entity.User;
@@ -26,7 +31,13 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -39,13 +50,17 @@ import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -56,6 +71,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * 무엇을 지키나
  * - 결제 1건은 구독 기간을 정확히 한 번만 바꾼다. 확정 경로(배치·웹훅·대사)의 도착 순서와 무관하다.
  * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
+ * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
  *
  * 왜 서비스를 모두 실물로 두나
  * - 결함이 PaymentCommandService 와 RecurringBillingService 와 MembershipCommandService 사이의 경계에 있다.
@@ -69,7 +85,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
     MembershipCommandService.class,
     RecurringBillingService.class,
     BillingAttemptRecorder.class,
-    PaymentCommandService.class
+    PaymentCommandService.class,
+    ProrationPaymentService.class,
+    AdminSubscriptionService.class
 })
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("testcontainers") // testFast 가 제외하는 태그. 컨테이너를 띄우는 값이 비싸서 편집 직후 되먹임용 실행에서는 뺀다.
@@ -105,11 +123,22 @@ class SubscriptionSettlementTest {
             return new SimpleMeterRegistry();
         }
 
+        /** 아웃박스 이벤트를 만드는 순간은 확정 트랜잭션이 구독을 바꾼 뒤 커밋하기 전이다. 경합을 끼워 넣는 자리로 쓴다. */
         @Bean
         ObjectMapper objectMapper() {
-            return new ObjectMapper().findAndRegisterModules();
+            ObjectMapper mapper = new ObjectMapper() {
+                @Override
+                public String writeValueAsString(Object value) throws JsonProcessingException {
+                    beforeOutbox.get().run();
+                    return super.writeValueAsString(value);
+                }
+            };
+            mapper.findAndRegisterModules();
+            return mapper;
         }
     }
+
+    private static final AtomicReference<Runnable> beforeOutbox = new AtomicReference<>(() -> {});
 
     private static final long BASIC_PRICE = 9900L;
     private static final long PREMIUM_PRICE = 14900L;
@@ -122,6 +151,15 @@ class SubscriptionSettlementTest {
 
     @Autowired
     private PaymentCommandService paymentCommandService;
+
+    @Autowired
+    private ProrationPaymentService prorationPaymentService;
+
+    @Autowired
+    private AdminSubscriptionService adminSubscriptionService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private UserRepository userRepository;
@@ -277,6 +315,226 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 구독을 바꾸는 경로의 행 락 =====
+
+    /**
+     * 구독 행을 고치는 다른 트랜잭션이 커밋하기 직전에 각 경로가 들어온 상황이다.
+     * MembershipSubscription 은 전체 컬럼을 UPDATE 하므로, 락 없이 읽은 경로는 상대가 커밋한 값을 자기가 읽어둔
+     * 옛 값으로 되돌린다. 상대의 변경은 어느 경로도 쓰지 않는 max_retry 로 표시한다.
+     */
+    @ParameterizedTest
+    @EnumSource(SubscriptionWriter.class)
+    @DisplayName("구독을 바꾸는 경로는 동시에 커밋된 다른 변경을 덮어쓰지 않는다")
+    void writerKeepsConcurrentChange(SubscriptionWriter writer) throws Exception {
+        Long userId = subscriber("lock@example.com");
+        Runnable path = writerPath(writer, userId);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.update("UPDATE subscriptions SET max_retry = 7 WHERE user_id = ?", userId);
+                Future<?> started = pool.submit(path);
+                awaitLockWaitOrDone(started);
+                return started;
+            });
+            running.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(subscription(userId).get("max_retry")).as("동시에 커밋된 변경").isEqualTo(7);
+    }
+
+    enum SubscriptionWriter {
+        CONFIRM_PRORATION,
+        WEBHOOK_FAILED,
+        WEBHOOK_CANCELED,
+        WEBHOOK_REFUNDED,
+        CONFIRM_REFUNDED,
+        SUBSCRIBE,
+        RESUME,
+        CHANGE_PLAN,
+        CANCEL_SCHEDULED_CHANGE,
+        WITHDRAWAL,
+        APPLY_SCHEDULED_CHANGE,
+        ADMIN_REFUND_REPAIR
+    }
+
+    /** 경로가 요구하는 사전 상태를 만들고, 락 경합 속에서 부를 호출을 돌려준다. */
+    private Runnable writerPath(SubscriptionWriter writer, Long userId) {
+        switch (writer) {
+            case CONFIRM_PRORATION -> {
+                Long paymentId = prorationCheckout(userId);
+                return () -> prorationPaymentService.confirmProrationPayment(userId, paymentId, "imp_1");
+            }
+            case WEBHOOK_FAILED -> {
+                Long paymentId = checkoutPayment(userId, "PENDING");
+                return () -> webhook(paymentId, PaymentStatus.FAILED);
+            }
+            case WEBHOOK_CANCELED -> {
+                Long paymentId = checkoutPayment(userId, "PENDING");
+                return () -> webhook(paymentId, PaymentStatus.CANCELED);
+            }
+            case WEBHOOK_REFUNDED -> {
+                Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+                return () -> webhook(paymentId, PaymentStatus.REFUNDED);
+            }
+            case CONFIRM_REFUNDED -> {
+                Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+                return () -> paymentCommandService.confirmRefunded(paymentId, BASIC_PRICE, LocalDateTime.now());
+            }
+            case SUBSCRIBE -> {
+                return () -> subscribe(userId, basic);
+            }
+            case RESUME -> {
+                membershipCommandService.cancel(userId, null);
+                return () -> membershipCommandService.resume(userId);
+            }
+            case CHANGE_PLAN -> {
+                jdbcTemplate.update(
+                        "UPDATE subscriptions SET plan_id = (SELECT id FROM plans WHERE code = ?) WHERE user_id = ?",
+                        premium,
+                        userId);
+                return () -> scheduleDowngrade(userId);
+            }
+            case CANCEL_SCHEDULED_CHANGE -> {
+                writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+                return () -> membershipCommandService.cancelScheduledPlanChange(userId);
+            }
+            case WITHDRAWAL -> {
+                return () -> membershipCommandService.cancelImmediatelyForWithdrawal(userId);
+            }
+            case APPLY_SCHEDULED_CHANGE -> {
+                writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+                expire(userId);
+                Long subscriptionId = (Long) subscription(userId).get("id");
+                return () -> recurringBillingService.applyScheduledPlanChange(subscriptionId);
+            }
+            case ADMIN_REFUND_REPAIR -> {
+                checkoutPayment(userId, "REFUNDED");
+                return () -> adminSubscriptionService.cancelSubscriptionsForRefundedPayments();
+            }
+        }
+        throw new IllegalStateException("정의되지 않은 경로: " + writer);
+    }
+
+    @Test
+    @DisplayName("차액 결제 확정과 해지가 겹쳐도 해지가 사라지지 않는다")
+    void cancelDuringProrationConfirm_survives() throws Exception {
+        Long userId = subscriber("cancel-race@example.com");
+        Long paymentId = prorationCheckout(userId);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<?>> cancel = new AtomicReference<>();
+        beforeOutbox.set(
+                () -> { // 확정이 구독을 읽고 플랜을 바꾼 뒤, 커밋하기 전
+                    cancel.set(pool.submit(() -> membershipCommandService.cancel(userId, null)));
+                    awaitLockWaitOrDone(cancel.get());
+                });
+        try {
+            prorationPaymentService.confirmProrationPayment(userId, paymentId, "imp_1");
+            cancel.get().get(10, TimeUnit.SECONDS);
+        } finally {
+            beforeOutbox.set(() -> {});
+            pool.shutdownNow();
+        }
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(sub.get("cancel_at_period_end")).as("말일 해지 예약").isEqualTo(true);
+        assertThat(sub.get("auto_renew")).as("자동갱신").isEqualTo(false);
+    }
+
+    /**
+     * 락 순서는 payments → users → subscriptions 다. 앞 순서의 행을 기다리는 동안 뒤 순서의 행을 쥐고 있으면
+     * 재결제 확정(users 를 쥐고 subscriptions 를 기다림)과 서로를 기다린다.
+     */
+    @Test
+    @DisplayName("탈퇴 해지는 사용자 행을 먼저 잠근다 - 사용자 행을 기다리는 동안 구독 행을 쥐지 않는다")
+    void withdrawalLocksUserBeforeSubscription() throws Exception {
+        Long userId = subscriber("order-user@example.com");
+
+        assertSubscriptionFreeWhileWaitingFor(
+                "SELECT id FROM users WHERE id = " + userId + " FOR UPDATE",
+                userId,
+                () -> membershipCommandService.cancelImmediatelyForWithdrawal(userId));
+    }
+
+    @Test
+    @DisplayName("예약된 플랜 변경 적용은 사용자·플랜 행을 잠그지 않고, 안내 메일에 쓸 연관을 채워 돌려준다")
+    void planChangeLocksOnlySubscription() {
+        Long userId = subscriber("join-lock@example.com");
+        writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+        expire(userId);
+        Long subscriptionId = (Long) subscription(userId).get("id");
+
+        MembershipSubscription applied = new TransactionTemplate(transactionManager).execute(tx -> {
+            MembershipSubscription sub = recurringBillingService.applyScheduledPlanChange(subscriptionId);
+            // 잠겨 있으면 NOWAIT 가 예외를 던진다
+            observer().queryForList("SELECT id FROM users FOR NO KEY UPDATE NOWAIT");
+            observer().queryForList("SELECT id FROM plans FOR NO KEY UPDATE NOWAIT");
+            return sub;
+        });
+
+        assertThat(applied.getUser().getEmail()).isEqualTo("join-lock@example.com");
+        assertThat(applied.getMembershipPlan().getCode()).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("재청구 결과 확정은 결제 행을 먼저 잠근다 - 결제 행을 기다리는 동안 구독 행을 쥐지 않는다")
+    void finishChargeLocksPaymentBeforeSubscription() throws Exception {
+        Long userId = expiredSubscriber("order-payment@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long paymentId = rebillPayment(userId);
+        PaymentGateway.ChargeResult result = new PaymentGateway.ChargeResult();
+        result.providerPaymentId = "imp_1";
+        result.paidAt = LocalDateTime.now();
+        Long subscriptionId = (Long) subscription(userId).get("id");
+
+        assertSubscriptionFreeWhileWaitingFor(
+                "SELECT id FROM payments WHERE id = " + paymentId + " FOR UPDATE",
+                userId,
+                () -> recurringBillingService.finishCharge(
+                        subscriptionId,
+                        RecurringBillingService.ChargeOutcome.charged(paymentId, result),
+                        LocalDateTime.now()));
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("다른 트랜잭션이 결제 행을 오래 쥐면 웹훅 반영은 무한히 기다리지 않고 실패한다")
+    void lockWaitIsBounded() throws Exception {
+        Long userId = subscriber("bounded@example.com");
+        Long paymentId = checkoutPayment(userId, "PENDING");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Throwable failure = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM payments WHERE id = ? FOR UPDATE", paymentId);
+                Future<?> blocked = pool.submit(() -> webhook(paymentId, PaymentStatus.SUCCEEDED));
+                return catchThrowable(() -> blocked.get(15, TimeUnit.SECONDS));
+            });
+            assertThat(failure).hasCauseInstanceOf(PessimisticLockingFailureException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("거절된 재청구를 반영하기 전에 재결제로 갱신된 구독은 연체로 되돌리지 않는다")
+    void declinedChargeAfterRepay_keepsRenewedSubscription() {
+        Long userId = expiredSubscriber("declined-late@example.com");
+        Long subscriptionId = (Long) subscription(userId).get("id");
+        subscribe(userId, basic); // 결제사가 거절을 돌려주는 동안 사용자가 직접 결제했다
+        Map<String, Object> before = subscription(userId);
+
+        recurringBillingService.finishCharge(
+                subscriptionId,
+                RecurringBillingService.ChargeOutcome.declined("CARD_DECLINED", "카드 거절"),
+                LocalDateTime.now());
+
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test
@@ -339,6 +597,84 @@ class SubscriptionSettlementTest {
         paymentMethodRepository.save(method);
         subscribe(user.getId(), basic);
         return user.getId();
+    }
+
+    /** 앞 순서의 행을 쥔 채 path 를 부르고, path 가 기다리는 동안 구독 행을 바로 잠글 수 있는지 본다. */
+    private void assertSubscriptionFreeWhileWaitingFor(String lockSql, Long userId, Runnable path) throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList(lockSql);
+                Future<?> started = pool.submit(path);
+                awaitLockWaitOrDone(started);
+                assertThat(started.isDone()).as("앞 순서의 행을 기다려야 한다").isFalse();
+                jdbcTemplate.queryForList("SELECT id FROM subscriptions WHERE user_id = ? FOR UPDATE NOWAIT", userId);
+                return started;
+            });
+            running.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** 다른 스레드의 트랜잭션이 행 락을 기다리기 시작했거나 끝날 때까지 기다린다. */
+    private void awaitLockWaitOrDone(Future<?> other) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!other.isDone()) {
+            Integer waiting = observer()
+                    .queryForObject(
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'", Integer.class);
+            if (waiting != null && waiting > 0) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("락 대기도 종료도 관측되지 않았다");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+    }
+
+    /**
+     * 락 관측용 별도 커넥션. 호출 스레드의 트랜잭션을 쓰지 않는다
+     * (pg_stat_activity 는 트랜잭션 안에서 처음 읽은 스냅샷을 계속 돌려준다).
+     */
+    private JdbcTemplate observer() {
+        return new JdbcTemplate(
+                new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
+    }
+
+    private void scheduleDowngrade(Long userId) {
+        MembershipPlanChangeRequestDto request = new MembershipPlanChangeRequestDto();
+        request.setNewPlanCode(basic);
+        membershipCommandService.changePlan(userId, request);
+    }
+
+    /** 프리미엄으로 올리는 차액 결제창을 연다(PENDING 결제가 생긴다) */
+    private Long prorationCheckout(Long userId) {
+        ProrationPaymentRequestDto request = new ProrationPaymentRequestDto();
+        request.setPlanCode(premium);
+        return (Long)
+                prorationPaymentService.createProrationCheckout(userId, request).get("paymentId");
+    }
+
+    /** 기본 플랜 체크아웃 결제 행 */
+    private Long checkoutPayment(Long userId, String status) {
+        return jdbcTemplate.queryForObject(
+                """
+                INSERT INTO payments (user_id, plan_id, provider, provider_session_id, provider_payment_id,
+                                      price_amount, price_currency, status, paid_at, created_at, updated_at)
+                VALUES (?, (SELECT id FROM plans WHERE code = ?), 'IMPORT', 'order_' || nextval('payments_id_seq'),
+                        'imp_1', ?, 'KRW', ?, ?, ?, ?)
+                RETURNING id
+                """,
+                Long.class,
+                userId,
+                basic,
+                BASIC_PRICE,
+                status,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                LocalDateTime.now());
     }
 
     private void subscribe(Long userId, String planCode) {

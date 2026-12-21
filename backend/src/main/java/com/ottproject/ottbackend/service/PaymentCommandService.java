@@ -28,6 +28,7 @@ import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -77,6 +78,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class PaymentCommandService { // 결제 쓰기 서비스
     private final MembershipPlanRepository membershipPlanRepository; // 플랜 리포지토리
     private final PaymentRepository paymentRepository; // 결제 리포지토리
+    private final UserRepository userRepository; // 락 대기 상한 설정용
     private final IdempotencyKeyRepository idempotencyKeyRepository; // 멱등키 리포지토리
 
     private final PaymentGateway paymentGateway; // 게이트웨이 어댑터(IMPORT 구현 주입)
@@ -673,6 +675,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 && idempotencyKeyRepository.findByKeyValue(event.eventId).isPresent()) { // 중복 확인
             return; // 이미 처리됨
         }
+        userRepository.limitLockWait("5s"); // 이 트랜잭션의 락 대기 상한. 결제 행과 뒤이은 구독 행에 함께 걸린다
         // 락을 잡고 읽는다. eventId 멱등키는 "같은 웹훅의 재전송"만 막을 뿐,
         // 웹훅과 클라 확정처럼 서로 다른 경로가 같은 결제를 동시에 확정하는 것은 막지 못한다.
         // 그 판정은 이 락과 markSucceededAndProvision 의 상태 재확인이 한다.
@@ -735,21 +738,24 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             payment.applyGatewayFailure(ts); // 상태 + 실패 시각
             // 구독 전이: 활성 구독이 있으면 PAST_DUE로 표시(즉시 경고 상태), 재시도는 배치가 수행
             subscriptionRepository
-                    .findActiveEffectiveByUser(payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
+                    .findActiveEffectiveByUserForUpdate(
+                            payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
                     .ifPresent(sub -> sub.applyPaymentFailure(ts)); // 연체 전환 + 최근 실패 시각
 
         } else if (event.status == PaymentStatus.CANCELED) { // 취소
             payment.applyGatewayCancellation(ts); // 상태 + 취소 시각
             // 구독 전이: 자동갱신 중단 + 말일 해지 예약
             subscriptionRepository
-                    .findActiveEffectiveByUser(payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
+                    .findActiveEffectiveByUserForUpdate(
+                            payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
                     .ifPresent(sub -> sub.scheduleCancellationAtPeriodEnd()); // 자동갱신 중단 + 말일 해지 예약
 
         } else if (event.status == PaymentStatus.REFUNDED) { // 환불
             payment.applyGatewayRefund(event.amount, ts); // 상태 + 환불 시각 + 금액
             // 구독 전이: 환불 시 즉시 해지 처리(정책)
             subscriptionRepository
-                    .findActiveEffectiveByUser(payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
+                    .findActiveEffectiveByUserForUpdate(
+                            payment.getUser().getId(), MembershipSubscriptionStatus.ACTIVE, ts)
                     .ifPresent(sub -> sub.applyImmediateCancellation(ts)); // 즉시 해지 + 해지 시각 + 자동갱신 중단
 
         } else { // 방어
@@ -871,6 +877,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      */
     @Transactional
     public void confirmRefunded(Long paymentId, long refundedAmount, LocalDateTime refundedAt) {
+        userRepository.limitLockWait("5s");
         Payment payment = paymentRepository
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제가 존재하지 않습니다.")); // 400
@@ -890,7 +897,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         Long ownerId = payment.getUser().getId();
         LocalDateTime now = LocalDateTime.now();
         subscriptionRepository
-                .findActiveEffectiveByUser(ownerId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(ownerId, MembershipSubscriptionStatus.ACTIVE, now)
                 .ifPresent(sub -> {
                     sub.applyImmediateCancellation(now); // 즉시 해지 + 해지 시각 + 자동갱신 중단
                     subscriptionRepository.save(sub);
@@ -1161,6 +1168,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      */
     @Transactional
     public void confirmSucceeded(Long paymentId, String providerPaymentId, String receiptUrl, LocalDateTime paidAt) {
+        userRepository.limitLockWait("5s");
         Payment payment = paymentRepository
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제가 존재하지 않습니다.")); // 400
@@ -1298,6 +1306,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      */
     @Transactional
     public ReconcileOutcome expireUnpaidPending(Long paymentId, LocalDateTime now) {
+        userRepository.limitLockWait("5s");
         Payment payment = paymentRepository.findByIdForUpdate(paymentId).orElse(null);
         if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
             return ReconcileOutcome.UNSETTLED;
@@ -1315,6 +1324,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      */
     @Transactional
     public ReconcileOutcome applyReconcileResult(Long paymentId, PaymentGateway.ReconcileResult r, LocalDateTime now) {
+        userRepository.limitLockWait("5s");
         Payment payment = paymentRepository.findByIdForUpdate(paymentId).orElse(null); // 락을 잡고 최신 상태로 다시 읽는다
         if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
             return ReconcileOutcome.UNSETTLED; // 대사 중에 다른 확정 경로가 먼저 정리함

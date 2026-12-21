@@ -118,9 +118,10 @@ public class MembershipCommandService {
      * - nextPlan/planChangeScheduledAt/changeType 를 초기화하여 전환 예약을 해제한다.
      */
     public void cancelScheduledPlanChange(Long userId) {
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         if (currentSubscription.getNextPlan() == null) {
@@ -203,7 +204,11 @@ public class MembershipCommandService {
      *   autoRenew=true 로 살아남아 정기결제 배치가 익명화된 계정에 계속 청구한다.
      */
     public void cancelImmediatelyForWithdrawal(Long userId) {
-        List<MembershipSubscription> subs = subscriptionRepository.findAllByUserAndStatusIn(
+        // 호출자(탈퇴)가 이 뒤에 사용자 행을 고친다. 구독을 먼저 잠그면 users → subscriptions 순서로 잠그는
+        // subscribe 와 서로를 기다리므로, 사용자 행을 먼저 잠근다.
+        userRepository.limitLockWait("5s");
+        userRepository.findByIdForUpdate(userId);
+        List<MembershipSubscription> subs = subscriptionRepository.findAllByUserAndStatusInForUpdate(
                 userId,
                 List.of(
                         MembershipSubscriptionStatus.ACTIVE,
@@ -223,9 +228,10 @@ public class MembershipCommandService {
      * - 해지 예약을 취소하고 정기결제를 재개한다
      */
     public void resume(Long userId) {
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription sub = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         // 해지 예약 상태인지 확인
@@ -246,9 +252,10 @@ public class MembershipCommandService {
      */
     public MembershipPlanChangeResponseDto changePlan(Long userId, MembershipPlanChangeRequestDto request) {
         // 현재 활성 구독 조회
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         // 새로운 플랜 조회

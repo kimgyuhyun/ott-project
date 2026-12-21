@@ -7,6 +7,7 @@ import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PaymentStatus;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,7 @@ public class AdminSubscriptionService {
 
     private final MembershipSubscriptionRepository subscriptionRepository;
     private final PaymentRepository paymentRepository;
+    private final UserRepository userRepository; // 락 대기 상한 설정용
 
     /**
      * 환불된 결제에 대응하는 활성 구독을 즉시 해지한다.
@@ -44,14 +46,15 @@ public class AdminSubscriptionService {
         List<Payment> refundedPayments = paymentRepository.findByStatus(PaymentStatus.REFUNDED);
         log.info("환불된 결제 수: {}", refundedPayments.size());
 
+        userRepository.limitLockWait("5s"); // 아래 구독 행 락의 대기 상한
         LocalDateTime now = LocalDateTime.now();
         int fixedCount = 0;
 
         for (Payment payment : refundedPayments) {
             Long userId = payment.getUser().getId();
 
-            Optional<MembershipSubscription> active =
-                    subscriptionRepository.findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now);
+            Optional<MembershipSubscription> active = subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                    userId, MembershipSubscriptionStatus.ACTIVE, now);
             if (active.isEmpty()) {
                 continue;
             }

@@ -11,6 +11,7 @@ import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
@@ -58,6 +59,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     private final MembershipSubscriptionRepository subscriptionRepository; // 구독 리포지토리
     private final PaymentMethodRepository paymentMethodRepository; // 결제수단 리포지토리
     private final PaymentRepository paymentRepository; // 결제 리포지토리
+    private final UserRepository userRepository; // 락 대기 상한 설정용
     private final PaymentGateway paymentGateway; // 결제 게이트웨이 추상화
     private final MembershipNotificationService notificationService; // 알림 메일 서비스
     private final MembershipSubscriptionQueryMapper membershipSubscriptionQueryMapper; // MyBatis 구독 조회 매퍼
@@ -254,6 +256,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         }
         Payment payment = null;
         if (outcome.result() == ChargeOutcome.Result.CHARGED) {
+            userRepository.limitLockWait("5s"); // 결제 행 대기 상한. 구독 행은 NOWAIT 이라 기다리지 않는다
             payment = paymentRepository.findByIdForUpdate(outcome.paymentId()).orElse(null);
             if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
                 log.info(
@@ -280,7 +283,14 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      *   채워져 있고, 영속 상태가 아니라 상태를 바꿔도 저장되지 않는다.
      */
     private void billSubscription(Long subscriptionId, LocalDateTime now) {
-        ChargePlan plan = self.prepareSweep(subscriptionId); // 1단계: 조회 + 계획 (짧은 트랜잭션)
+        ChargePlan plan;
+        try {
+            plan = self.prepareSweep(subscriptionId); // 1단계: 락 + 조회 + 계획 (짧은 트랜잭션)
+        } catch (PessimisticLockingFailureException e) { // NOWAIT: 해지·재결제·재시도가 같은 구독을 처리 중
+            // 실패가 아니라 경합이다. 실패로 세면 경보가 오탐이 되므로 넘기고, 아직 청구 대상이면 다음 주기가 다시 뽑는다.
+            log.info("스윕 청구 경합 skip(다른 트랜잭션이 처리 중) - subscriptionId: {}", subscriptionId);
+            return;
+        }
         if (plan == null) { // 다시 조회한 구독은 청구 대상이 아님
             return; // 다음 구독 처리
         }
@@ -289,15 +299,15 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     }
 
     /**
-     * 스윕 1단계 — 구독을 JPA 로 읽어 청구 계획을 만든다.
-     * - 락을 잡지 않는다. 재시도 경로와는 nextBillingAt(+3일)으로 시간 분리돼 있고, 그래도 겹치면
-     *   결정적 merchant_uid 의 유니크 제약이 두 번째 청구를 삽입 단계에서 떨어뜨린다.
+     * 스윕 1단계 — 구독 행을 잠그고 최신 상태로 다시 판정해 청구 계획을 만든다.
+     * - 락(NOWAIT)은 이 트랜잭션 안에서만 쥔다. 다른 경로가 갱신·해지하는 중인 구독을 커밋 전의 옛 상태로 읽어
+     *   청구하지 않기 위해서다. 재시도 경로와 겹친 중복 청구는 결정적 merchant_uid 의 유니크 제약이 막는다.
      * @return 청구 계획, 청구하면 안 되는 상태면 null
      */
     @Transactional
     public ChargePlan prepareSweep(Long subscriptionId) {
         MembershipSubscription sub =
-                subscriptionRepository.findById(subscriptionId).orElse(null);
+                subscriptionRepository.findByIdForUpdate(subscriptionId).orElse(null);
         if (sub == null) { // 조회 시점 이후에 삭제됨
             log.warn("청구 대상 구독 없음 - subscriptionId: {}", subscriptionId);
             return null;
@@ -458,6 +468,11 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             case DECLINED -> {
                 if (!sub.isAutoRenew()) {
                     return; // 청구 시도 이후 해지된 구독에는 재시도를 예약하지 않는다.
+                }
+                if (sub.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                        && sub.getNextBillingAt() != null
+                        && sub.getNextBillingAt().isAfter(now)) {
+                    return; // 청구하는 동안 재결제로 갱신됐다. 지난 주기의 거절로 방금 낸 구독을 연체로 되돌리지 않는다.
                 }
                 // 연체 전환 + 실패 기록 + 재시도 카운트 증가를 한 번에(엔티티가 짝을 보장)
                 int nextRetry = sub.recordDeclinedCharge(now, outcome.lastErrorCode(), outcome.lastErrorMessage());
@@ -648,11 +663,23 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      */
     @Transactional
     public MembershipSubscription applyScheduledPlanChange(Long subscriptionId) {
+        // 구독 행을 먼저 잠그고, 같은 트랜잭션에서 연관(사용자·새 플랜)까지 채운 같은 엔티티를 받는다
+        userRepository.limitLockWait("5s");
+        subscriptionRepository.findByIdForUpdateWaiting(subscriptionId);
         MembershipSubscription sub = subscriptionRepository
                 .findWithUserAndNextPlanById(subscriptionId)
                 .orElse(null);
         if (sub == null) { // 대상 조회 이후에 삭제됐거나 다른 경로가 예약을 이미 적용했다
             log.warn("플랜 변경 대상 구독 없음 - subscriptionId: {}", subscriptionId);
+            return null;
+        }
+        // 대상 목록을 뽑은 뒤 해지됐거나 재결제로 다음 청구일이 옮겨졌으면 아직 적용할 때가 아니다(매퍼 조건과 같다).
+        if ((sub.getStatus() != MembershipSubscriptionStatus.ACTIVE
+                        && sub.getStatus() != MembershipSubscriptionStatus.PAST_DUE)
+                || !sub.isAutoRenew()
+                || sub.isCancelAtPeriodEnd()
+                || sub.getNextBillingAt() == null
+                || sub.getNextBillingAt().isAfter(LocalDateTime.now())) {
             return null;
         }
         // 교체와 예약 해제를 함께 한다 — 예약이 남으면 다음 배치가 또 적용한다.

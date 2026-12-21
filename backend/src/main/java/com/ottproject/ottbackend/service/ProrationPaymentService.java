@@ -14,6 +14,7 @@ import com.ottproject.ottbackend.repository.MembershipPlanRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
@@ -58,6 +59,7 @@ public class ProrationPaymentService {
     private final MembershipPlanRepository planRepository;
     private final MembershipSubscriptionRepository subscriptionRepository;
     private final PaymentRepository paymentRepository;
+    private final UserRepository userRepository; // 락 대기 상한 설정용
     private final PaymentGateway paymentGateway; // 아임포트 재검증(무단 업그레이드 차단)
     private final OutboxEventRepository outboxEventRepository; // 아웃박스 이벤트 리포지토리(영수증 메일 등 부수효과 발행)
     private final ObjectMapper objectMapper; // 이벤트 페이로드 JSON 직렬화
@@ -210,6 +212,7 @@ public class ProrationPaymentService {
      */
     @Transactional
     public Map<String, Object> confirmProrationPayment(Long userId, Long paymentId, String impUid) {
+        userRepository.limitLockWait("5s"); // 아래 두 행 락의 대기 상한(이 트랜잭션 한정)
         Payment payment = paymentRepository
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "결제를 찾을 수 없습니다."));
@@ -229,10 +232,10 @@ public class ProrationPaymentService {
                 .findByCode(targetPlanCode)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "대상 플랜을 찾을 수 없습니다."));
 
-        // 현재 구독 조회
+        // 현재 구독 조회(행 락) — 잠그지 않으면 확정 중에 커밋된 해지가 아래 저장으로 되돌아간다
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         // 플랜 즉시 변경(교체와 예약 해제를 함께 — 예약이 남으면 배치가 같은 변경을 또 적용한다)

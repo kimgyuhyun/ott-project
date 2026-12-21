@@ -34,6 +34,7 @@ import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -72,6 +73,9 @@ class PaymentCommandServiceTest {
 
     @Mock
     private PaymentRepository paymentRepository;
+
+    @Mock
+    private UserRepository userRepository;
 
     @Mock
     private IdempotencyKeyRepository idempotencyKeyRepository;
@@ -212,7 +216,7 @@ class PaymentCommandServiceTest {
         MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUser(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
                 .willReturn(Optional.of(sub));
 
         service.applyWebhookEvent(1L, event(PaymentStatus.FAILED));
@@ -236,7 +240,7 @@ class PaymentCommandServiceTest {
                 .isInstanceOf(DuplicateWebhookEventException.class); // DataIntegrityViolationException 그대로 새면 안 된다
 
         // 선삽입이 실패했으므로 상태 전이는 시작조차 하지 않는다
-        verify(subscriptionRepository, never()).findActiveEffectiveByUser(anyLong(), any(), any());
+        verify(subscriptionRepository, never()).findActiveEffectiveByUserForUpdate(anyLong(), any(), any());
     }
 
     @Test
@@ -246,7 +250,7 @@ class PaymentCommandServiceTest {
         MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUser(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
                 .willReturn(Optional.of(sub));
 
         service.applyWebhookEvent(1L, event(PaymentStatus.CANCELED));
@@ -265,7 +269,7 @@ class PaymentCommandServiceTest {
         MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUser(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
                 .willReturn(Optional.of(sub));
         PaymentWebhookEventDto e = event(PaymentStatus.REFUNDED);
         e.amount = 9900L; // 금액 검증 통과 + 환불 금액으로 기록
@@ -484,7 +488,8 @@ class PaymentCommandServiceTest {
         given(paymentQueryMapper.findByProviderSessionId("sess_1")).willReturn(payment);
         given(idempotencyKeyRepository.findByKeyValue("imp_1:FAILED")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         service.processWebhook(new HttpHeaders(), iamportBody("failed"));
@@ -545,7 +550,8 @@ class PaymentCommandServiceTest {
         given(playerProgressReadService.sumWatchedSecondsSincePaidEpisodes(eq(1L), any()))
                 .willReturn(0);
         given(paymentGateway.issueRefund("imp_1", 9900L)).willReturn(rr);
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         service.refundIfEligible(1L, 1L);
