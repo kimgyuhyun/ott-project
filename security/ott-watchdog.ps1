@@ -380,9 +380,10 @@ try {
   $health = (& docker inspect -f '{{if and (eq .State.Status "running") .State.Health}}{{.State.Health.Status}}{{end}}' ott-redis 2>$null)
   if ($LASTEXITCODE -eq 0 -and $health -in @('healthy','unhealthy')) {
     $redisState = Join-Path $base 'redis-health.state'
-    $previous = if (Test-Path $redisState) {
+    # 상태 파일이 없거나 깨졌으면 새로 시작한다. 예외로 두면 자동 재시작이 계속 꺼진 채로 남는다.
+    $previous = try {
       Get-Content -LiteralPath $redisState -Raw -Encoding utf8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    }
+    } catch { $null }
     $redis = Step-RedisWatch $previous $health (Get-Date)
     # 재시작 시도 전에 기록한다. 상태 저장 실패 시 재시작하지 않아 반복을 막는다.
     $redis.State | ConvertTo-Json -Compress | Set-Content -LiteralPath $redisState -Encoding utf8 -ErrorAction Stop
