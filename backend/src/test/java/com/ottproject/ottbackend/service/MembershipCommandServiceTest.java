@@ -360,7 +360,7 @@ class MembershipCommandServiceTest {
     }
 
     @Test
-    @DisplayName("구독 - 이미 만료된 구독은 이어붙이지 않고 지금부터 시작한다")
+    @DisplayName("구독 - 만료됐지만 자동갱신 중인 구독은 새 행 없이 그 행을 과거 종료일이 아니라 지금부터 갱신한다")
     void subscribeDoesNotExtendFromExpiredSubscription() {
         MembershipSubscription expired = MembershipSubscription.createSubscription(
                 User.reference(1L), plan("BASIC", 9900L, 1),
@@ -372,8 +372,11 @@ class MembershipCommandServiceTest {
         LocalDateTime before = LocalDateTime.now();
         service.subscribe(1L, subscribeReq("BASIC"));
 
-        // 과거 종료일부터 시작하면 결제한 기간이 이미 지난 채로 시작된다
-        assertThat(captureSaved().getStartAt()).isBetween(before, LocalDateTime.now());
+        // 과거 종료일부터 이어붙이면 결제한 기간의 일부가 이미 지난 채로 시작된다
+        assertThat(expired.getEndAt())
+                .isBetween(before.plusMonths(1), LocalDateTime.now().plusMonths(1));
+        assertThat(expired.getNextBillingAt()).isEqualTo(expired.getEndAt());
+        verify(subscriptionRepository, never()).save(any());
     }
 
     @Test

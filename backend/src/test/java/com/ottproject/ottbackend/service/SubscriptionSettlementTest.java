@@ -1,6 +1,7 @@
 package com.ottproject.ottbackend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -225,11 +226,48 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 만료 직후 재결제 =====
+
+    @Test
+    @DisplayName("만료됐지만 자동갱신이 켜진 구독을 재결제하면 새 행 대신 그 행을 결제한 플랜으로 지금부터 갱신한다")
+    void repayRightAfterExpiry_renewsSameRow() {
+        Long userId = expiredSubscriber("expired@example.com");
+
+        subscribe(userId, premium);
+
+        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+        recurringBillingService.runRecurringBilling();
+        assertThat(charges.get()).as("방금 결제한 기간의 추가 청구").isZero();
+    }
+
+    @Test
+    @DisplayName("해지 예약으로 끝난 구독을 재구독하면 자동갱신이 켜진 새 구독이 생긴다")
+    void resubscribeAfterScheduledCancellation_createsNewRow() {
+        Long userId = subscriber("canceled@example.com");
+        membershipCommandService.cancel(userId, null);
+        expire(userId);
+
+        subscribe(userId, basic);
+
+        assertThat(subscriptionRows(userId)).isEqualTo(2);
+        Map<String, Object> latest = jdbcTemplate.queryForMap(
+                "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY start_at DESC LIMIT 1", userId);
+        assertThat(latest.get("auto_renew")).isEqualTo(true);
+        assertThat(latest.get("cancel_at_period_end")).isEqualTo(false);
+    }
+
     // ===== 픽스처와 측정 =====
 
     /** 기본 플랜을 구독했고 방금 만료돼 다음 배치의 청구 대상이 된 사용자 */
     private Long expiredSubscriber(String email) {
         Long userId = subscriber(email);
+        expire(userId);
+        return userId;
+    }
+
+    private void expire(Long userId) {
         jdbcTemplate.update(
                 """
                 UPDATE subscriptions
@@ -239,7 +277,6 @@ class SubscriptionSettlementTest {
                  WHERE user_id = ?
                 """,
                 userId);
-        return userId;
     }
 
     /** 결제수단이 있고 기본 플랜을 1개월 구독 중인 사용자 */
@@ -313,6 +350,13 @@ class SubscriptionSettlementTest {
                 "SELECT count(*) FROM subscriptions WHERE user_id = ?", Integer.class, userId);
     }
 
+    private String planCode(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT p.code FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = ?",
+                String.class,
+                userId);
+    }
+
     private LocalDateTime endAt(Long userId) {
         return jdbcTemplate.queryForObject(
                 "SELECT max(end_at) FROM subscriptions WHERE user_id = ?", LocalDateTime.class, userId);
@@ -324,8 +368,6 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
         assertThat(endAt(userId))
                 .as("지금부터 1개월")
-                .isCloseTo(
-                        LocalDateTime.now().plusMonths(1),
-                        org.assertj.core.api.Assertions.within(1, ChronoUnit.MINUTES));
+                .isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
     }
 }

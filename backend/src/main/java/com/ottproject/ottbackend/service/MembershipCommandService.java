@@ -87,7 +87,14 @@ public class MembershipCommandService {
             // 방금 낸 기간을 새 결제수단으로 또 청구했다. 결제한 플랜으로 바꾸고 지금부터 기간을 준다.
             // renewUntil 이 ACTIVE 복구·재시도 횟수 초기화·다음 청구일 이동을 함께 하므로, 배치는 이 행을 다시 뽑지 않고
             // 이미 예약된 재시도 메시지는 prepareRetry 의 "PAST_DUE 가 아니면 건너뜀" 가드에 걸려 버려진다.
-            if (latest.getStatus() == MembershipSubscriptionStatus.PAST_DUE) {
+            // 만료됐지만 배치가 아직 청구하지 않은 구독(ACTIVE + 자동갱신)도 같다. 새 행을 만들면 만료된 행이 청구
+            // 대상으로 남아 다음 배치가 방금 낸 기간을 또 청구한다. 해지 예약으로 끝난 구독은 청구 대상이 아니므로
+            // 되살리지 않고, 아래에서 자동갱신이 켜진 새 구독을 만든다.
+            boolean expiredButRenewing = latest.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                    && latestEnd != null
+                    && latest.isAutoRenew()
+                    && !latest.isCancelAtPeriodEnd();
+            if (latest.getStatus() == MembershipSubscriptionStatus.PAST_DUE || expiredButRenewing) {
                 latest.changePlanTo(plan);
                 latest.renewUntil(now.plusMonths(plan.getPeriodMonths()), now);
                 return;
