@@ -12,7 +12,7 @@
 #   3) /tmp 내 위장 점(.)폴더에 들어있는 파일(.ICEi-unix/javae 패턴)
 # ============================================================================
 # -Test: 디스코드 알림만 한 번 보내고 종료(웹훅 동작 확인용)
-# -SelfTest: 컨테이너 다운 및 디스크 경보 판정을 시나리오로 돌린다. docker·Discord·상태 파일을 건드리지 않는다.
+# -SelfTest: 컨테이너 다운, Redis 생존 및 디스크 경보 판정을 시나리오로 돌린다. docker·Discord·상태 파일을 건드리지 않는다.
 param([switch]$Test, [switch]$SelfTest)
 $ErrorActionPreference = 'Continue'
 $base  = 'C:\solo-project\ott-project\security'
@@ -229,7 +229,86 @@ function Invoke-SelfTest {
   Write-Host "실패 $failed / $($cases.Count + 1)"
   $failed
 }
-if ($SelfTest) { exit ((Invoke-SelfTest) + (Invoke-DiskSelfTest)) }
+# --- Redis 생존 확인 및 자동 재시작 판정 (부수효과 없음) ---
+function Step-RedisWatch($state, [string]$health, [datetime]$now) {
+  $s = [pscustomobject]@{ Level='none'; LastRestartAt=$null; LastAt=$null; Count=0 }
+  if ($state) {
+    $s.Level = $state.Level
+    $s.LastRestartAt = $state.LastRestartAt
+    $s.LastAt = $state.LastAt
+    $s.Count = [int]$state.Count
+  }
+  $stamp = $now.ToString('o')
+  $restart = $false
+  $alert = $null
+
+  if ($health -eq 'healthy') {
+    if ($s.Level -ne 'none') { $alert = ':white_check_mark: **OTT Redis 복구** — ott-redis 응답 정상' }
+    $s.Level = 'none'
+    $s.LastAt = $null
+    $s.Count = 0
+  } elseif ($health -eq 'unhealthy') {
+    $cooldown = $s.LastRestartAt -and ($now - [datetime]$s.LastRestartAt).TotalMinutes -lt 30
+    if ($s.Level -eq 'none' -and -not $cooldown) {
+      $restart = $true
+      $s.Level = 'restart'
+      $s.LastRestartAt = $stamp
+      $s.LastAt = $stamp
+      $s.Count = 1
+      $alert = ':warning: **OTT Redis 응답 없음** — ott-redis 자동 재시작'
+    } else {
+      # 정상 응답을 확인하기 전에는 재시작을 반복하지 않는다.
+      $gap = if ($s.Count -le 1) { $repeatFirstMin } else { $repeatEveryMin }
+      if ($s.Level -ne 'manual' -or ($now - [datetime]$s.LastAt).TotalMinutes -ge $gap) {
+        if ($s.Level -ne 'manual') { $s.Count = 0 }
+        $s.Level = 'manual'
+        $s.LastAt = $stamp
+        $s.Count++
+        $alert = ':rotating_light: **OTT Redis 자동 재시작 후에도 응답 없음, 사람 확인 필요** — ott-redis'
+      }
+    }
+  }
+  [pscustomobject]@{ State=$s; Restart=$restart; Alert=$alert }
+}
+
+function Invoke-RedisSelfTest {
+  $t = [datetime]'2026-12-17T02:00:00'
+  $first = Step-RedisWatch $null 'unhealthy' $t
+  $manual = Step-RedisWatch $first.State 'unhealthy' $t.AddMinutes(5)
+  $repeat = Step-RedisWatch $manual.State 'unhealthy' $t.AddMinutes(65)
+  $recover = Step-RedisWatch $first.State 'healthy' $t.AddMinutes(5)
+  $relapse = Step-RedisWatch $recover.State 'unhealthy' $t.AddMinutes(29)
+  $later = Step-RedisWatch $recover.State 'unhealthy' $t.AddMinutes(30)
+  $manualLater = Step-RedisWatch $manual.State 'unhealthy' $t.AddMinutes(35)
+  $roundTrip = $first.State | ConvertTo-Json -Compress | ConvertFrom-Json
+  $cases = @(
+    @('첫 unhealthy 즉시 재시작', ($first.Restart -and $first.Alert -match '자동 재시작' -and $first.State.LastRestartAt -eq $t.ToString('o'))),
+    @('재시작 후 unhealthy 사람 확인', (-not $manual.Restart -and $manual.Alert -match '사람 확인 필요' -and $manual.State.LastRestartAt -eq $first.State.LastRestartAt)),
+    @('30분 후에도 미복구 재시작 금지', (-not $manualLater.Restart -and -not $manualLater.Alert)),
+    @('첫 재알림 59분', (-not (Step-RedisWatch $manual.State 'unhealthy' $t.AddMinutes(64)).Alert)),
+    @('첫 재알림 60분', (-not $repeat.Restart -and $repeat.Alert -match '사람 확인 필요' -and $repeat.State.Count -eq 2)),
+    @('재알림 5분 뒤', (-not (Step-RedisWatch $repeat.State 'unhealthy' $t.AddMinutes(70)).Alert)),
+    @('6시간 직전', (-not (Step-RedisWatch $repeat.State 'unhealthy' $t.AddMinutes(424)).Alert)),
+    @('6시간 재알림', ((Step-RedisWatch $repeat.State 'unhealthy' $t.AddMinutes(425)).Alert -match '사람 확인 필요')),
+    @('복구 알림', (-not $recover.Restart -and $recover.Alert -match '복구' -and $recover.State.LastRestartAt -eq $first.State.LastRestartAt)),
+    @('정상 첫 점검', (-not (Step-RedisWatch $null 'healthy' $t).Alert)),
+    @('복구 한 번', (-not (Step-RedisWatch $recover.State 'healthy' $t.AddMinutes(10)).Alert)),
+    @('29분 재발', (-not $relapse.Restart -and $relapse.Alert -match '사람 확인 필요')),
+    @('30분 재발', ($later.Restart -and $later.Alert -match '자동 재시작')),
+    @('starting 무시', (-not (Step-RedisWatch $first.State 'starting' $t.AddMinutes(5)).Alert -and (Step-RedisWatch $first.State 'starting' $t.AddMinutes(5)).State.Level -eq 'restart')),
+    @('health 정보 없음 및 다운 무시', (-not (Step-RedisWatch $first.State '' $t.AddMinutes(5)).Alert -and (Step-RedisWatch $first.State '' $t.AddMinutes(5)).State.Level -eq 'restart')),
+    @('상태 JSON 왕복', (-not (Step-RedisWatch $roundTrip 'unhealthy' $t.AddMinutes(5)).Restart))
+  )
+  $failed = 0
+  foreach ($c in $cases) {
+    if (-not $c[1]) { $failed++ }
+    Write-Host "$(if ($c[1]) {'PASS'} else {'FAIL'})  Redis $($c[0])"
+  }
+  Write-Host "Redis 실패 $failed / $($cases.Count)"
+  $failed
+}
+
+if ($SelfTest) { exit ((Invoke-SelfTest) + (Invoke-DiskSelfTest) + (Invoke-RedisSelfTest)) }
 
 # docker CLI 는 "OCI runtime exec failed: ..." 를 stderr 가 아니라 stdout 으로 낸다. 그래서
 # exec 자체가 실패하면 그 에러 문구가 find 결과인 척 담겨 멀쩡한 컨테이너를 침해로 오탐한다.
@@ -295,6 +374,28 @@ foreach ($n in $watch.Notes)  { Log $n }
 foreach ($m in $watch.Alerts) { Send-DiscordAlert $m }
 Save-ContainerState $cstate $watch.State
 if (-not $down) { Log "OK  all $($expected.Count) containers running" }
+
+# === Redis 생존 확인 =========================================================
+try {
+  $health = (& docker inspect -f '{{if and (eq .State.Status "running") .State.Health}}{{.State.Health.Status}}{{end}}' ott-redis 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $health -in @('healthy','unhealthy')) {
+    $redisState = Join-Path $base 'redis-health.state'
+    # 상태 파일이 없거나 깨졌으면 새로 시작한다. 예외로 두면 자동 재시작이 계속 꺼진 채로 남는다.
+    $previous = try {
+      Get-Content -LiteralPath $redisState -Raw -Encoding utf8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch { $null }
+    $redis = Step-RedisWatch $previous $health (Get-Date)
+    # 재시작 시도 전에 기록한다. 상태 저장 실패 시 재시작하지 않아 반복을 막는다.
+    $redis.State | ConvertTo-Json -Compress | Set-Content -LiteralPath $redisState -Encoding utf8 -ErrorAction Stop
+    if ($redis.Restart) {
+      & docker restart ott-redis | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        $redis.Alert = ':rotating_light: **OTT Redis 자동 재시작 실패, 사람 확인 필요** — ott-redis'
+      }
+    }
+    if ($redis.Alert) { Log $redis.Alert; Send-DiscordAlert $redis.Alert }
+  }
+} catch { Log "REDIS HEALTH CHECK FAILED: $($_.Exception.Message)" }
 
 # === 호스트 디스크 점검 =======================================================
 try {

@@ -102,6 +102,9 @@ DLQ 는 "크기"가 아니라 "유입"을 본다. 브로커측 큐 깊이를 주
 
 ### 가용성 감시
 - `security/ott-watchdog.ps1`: 5분마다 컨테이너 상태와 침해 징후를 본다. 컨테이너가 2회 연속 running 이 아니면 알리고, 계속 꺼져 있으면 1시간 뒤, 그 뒤 6시간마다 다시 알린다. 알림 판정은 `.\security\ott-watchdog.ps1 -SelfTest` 로 시험한다(실제 알림 없음)
+  - Redis 생존 감시: 기본 compose의 healthcheck가 10초마다 무인증 PING을 보내 PONG 또는 NOAUTH 응답을 확인한다. 3초 타임아웃, 3회 실패, 기동 유예 30초를 적용한다. 5분 주기 워치독은 running 상태의 ott-redis가 unhealthy이면 약 6분 안에 재시작을 시도하고 Discord로 알린다. starting, health 정보 없음, 미실행 상태는 건너뛴다.
+  - 재시작 제한: security/redis-health.state에 마지막 자동 재시작 시각을 먼저 기록한다. 30분 내 재발하거나 정상 응답이 확인되지 않은 장애가 계속되면 사람이 확인할 것을 알리고 재시작을 반복하지 않는다. 첫 재알림은 1시간 뒤, 이후 6시간마다 보내고 정상 응답 시 이전 경보가 있으면 한 번 복구를 알린다. CLIENT PAUSE ALL 중에는 NOAUTH가 응답해 감시가 놓칠 수 있다.
+  - 배포: 다음 CD의 Redis 설정 변경 적용(up -d --no-deps ... redis)은 ott-redis를 재생성한다. 기존 AOF 볼륨은 유지되지만 몇 초 동안 Redis 의존 요청이 503을 반환하고 AOF everysec 특성상 마지막 약 1초 쓰기가 유실될 수 있다. 호스트 예약 작업은 C:\solo-project\ott-project\security\ott-watchdog.ps1을 직접 실행하므로 변경 병합 후 해당 작업 폴더를 main으로 갱신해야 새 워치독이 반영된다. [ADR 0020](adr/0020-redis-health-restart.md)에 격리 재현 수치와 결정 근거를 기록했다.
 - `security/ott-uptime.ps1`: 1분마다 `https://laputa.kozow.com/` 를 호스트 안(`--resolve` 로 127.0.0.1)에서 본다. 가동률 기록(`uptime.log`), 다운·복구 알림. 다운이 이어지면 1시간 뒤, 그 뒤 6시간마다 다시 알린다
   - **자동 복구**: "443 연결 자체가 안 되는데(code=0) 컨테이너는 실행 중"이 10분 넘게 이어지면 호스트 포트 포워딩이 끊긴 것으로 보고 `docker restart ott-nginx` → 10분 뒤에도 같으면 `docker desktop restart` 순으로 조치하고 각각 Discord 로 알린다. 2026-12-01 의 46시간 다운(Docker 엔진 재기동 뒤 포워딩만 끊김, 재부팅으로 풀림)과 9/10·9/16·10/14·11/12 의 code=0 장기 다운이 이 모양이었다
   - **조치하지 않는 경우**: 배포 중(CD 러너의 `Runner.Worker` 프로세스, 손으로 돌린 `deploy*.ps1`), Docker 엔진 무응답, ott-nginx 미실행, nginx 가 뜬 지 10분 미만, HTTP 응답이 오는 다운(502 등은 nginx 가 살아 있다는 뜻). 한 다운에 Docker 재시작까지만 하고, nginx 재시작은 24시간 3회·Docker 재시작은 24시간 1회가 상한이다
