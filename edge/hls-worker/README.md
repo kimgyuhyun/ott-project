@@ -10,10 +10,12 @@ R2 HLS 버킷 앞단에서 HMAC-SHA256 서명(`e`/`sig`)을 검증하는 접근 
    재생목록·세그먼트)에 **Worker 가 직접 서명을 붙여 되쓴다**(캐스케이드).
    → 세그먼트마다 백엔드 서명 불필요, 쿠키/경로깊이 규칙 불필요.
 
-서명 포맷은 백엔드 `HlsSignedUrlUtil` 과 동일:
+경로 서명 포맷은 백엔드 `HlsSignedUrlUtil` 과 동일:
 `sig = urlsafe-base64-nopad(HMAC-SHA256(secret, expires + "\n" + uriPath))` (UTF-8, 43자).
 
-하위 URI는 항상 sig로 서명한다. 기존 st만 있는 요청은 403 missing token으로 거부한다.
+같은 디렉터리의 직계 비재생목록 URI 라인은 `expires + "\n" + "dir:" + directoryPath` 메시지로 계산한 서명 하나를 공유한다. 디렉터리 경로는 선행·후행 슬래시를 포함한다. 재생목록, 다른 디렉터리 및 태그 URI 속성은 경로 서명을 유지한다.
+
+Worker는 기존 경로 서명을 먼저 검증하고 실패한 비재생목록 요청에만 디렉터리 서명을 검증한다. 기존 st만 있는 요청은 403 missing token으로 거부한다. [ADR 0019](../../docs/adr/0019-hls-directory-signature.md) 참고.
 
 ## 배포
 

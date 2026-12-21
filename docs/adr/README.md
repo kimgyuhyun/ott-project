@@ -15,7 +15,7 @@
 | [0005](0005-kafka-no-auth.md) | Kafka 에 SASL 인증을 붙이지 않는다 | 채택 (조건부) | 전제 하나에 의존 — 재검토 조건 명시 |
 | [0006](0006-jpa-write-mybatis-read.md) | 쓰기는 JPA, 조회는 MyBatis 로 나눈다 | 채택 | 외부 권고 — 1년 뒤 실측으로 재평가 |
 | [0007](0007-shedlock-scheduler.md) | 다중 인스턴스 스케줄러는 ShedLock 분산락으로 하나만 돌린다 | 채택 | 실측 (50건 → 100건 → 50건) |
-| [0008](0008-hls-cascade-signing.md) | HLS 서명은 엣지에서 검증하고 하위 URI 에 캐스케이드로 붙인다 | 채택 | 대안 3개 비교 |
+| [0008](0008-hls-cascade-signing.md) | HLS 서명은 엣지에서 검증하고 하위 URI 에 캐스케이드로 붙인다 | 일부 대체됨(조각 단위 서명 → 0019) | 대안 3개 비교 |
 | [0009](0009-no-volume-noexec.md) | 명명 볼륨에는 noexec 를 걸지 않는다 | 채택 | 규칙 범위 밖 — 비용/이득 비교 |
 | [0010](0010-ci-hands-digest-to-cd.md) | 배포할 이미지는 CI 가 digest 로 지목하고 CD 는 그것만 받는다 | 채택 | 실측 (RepoDigests 0번이 로컬 이름) |
 | [0011](0011-drain-before-replace.md) | 롤링 교체 전에 인스턴스를 nginx 에서 뺀다(drain). 0002 를 보완 | 채택 | 실측 (502 51/0/0 → 0/0/0, 재시도 0) |
@@ -25,8 +25,8 @@
 | [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 채택 | 만료 재현과 대안 비교 |
 | [0016](0016-redis-aof-recovery.md) | 단일 Redis에 AOF를 적용하고 장애 응답과 복구 시간을 제한한다 | 채택 | 장애 전후 1,260건 및 데이터 복구 실측 |
 | [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 채택 | 동시 요청 20건에서 허용 20 → 4 (5회) |
-
 | [0018](0018-hls-hmac-signature.md) | HLS 서명을 HMAC-SHA256으로 전환한다 | 채택 | 고정 벡터와 로컬 처리시간 비교 |
+| [0019](0019-hls-directory-signature.md) | HLS 조각의 서명을 디렉터리 단위로 재사용한다 | 채택 | 서명 호출 수와 로컬 처리시간 비교 |
 
 ## 아직 안 쓴 후보
 

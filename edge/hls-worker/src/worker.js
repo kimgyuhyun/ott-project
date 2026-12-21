@@ -8,9 +8,12 @@
  *   재생목록·세그먼트)에 자기가 서명을 붙여 되쓴다(캐스케이드 서명).
  *   → 세그먼트마다 백엔드가 서명할 필요가 없고, 쿠키/경로깊이 규칙도 불필요.
  *
- * 서명 포맷 (백엔드 HlsSignedUrlUtil 과 동일해야 함)
+ * 서명 포맷 (경로 서명은 백엔드 HlsSignedUrlUtil 과 동일)
  * - sig = URL-safe-Base64(무패딩)( HMAC-SHA256(secret, expires + "\n" + uriPath) )
  * - uriPath = 요청 경로(도메인 제거, 선행 슬래시 포함). 예: /sintel/master.m3u8
+ * - 디렉터리 서명은 uriPath 대신 dir: + 디렉터리 경로(양쪽 슬래시 포함)를 사용.
+ *   직계 비재생목록 URI 라인은 서명 하나를 공유하고 나머지는 경로 서명을 유지한다.
+ *   경로 서명을 먼저 검증하고 비재생목록 요청에만 디렉터리 서명을 허용한다.
  * - e = 만료 epoch(초). 만료 지나면 403.
  *
  * 시크릿
@@ -42,7 +45,8 @@ export default {
     const hmacKey = await crypto.subtle.importKey(
       "raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]
     );
-    if (!await verifySignature(e, pathname, sig, hmacKey)) {
+    if (!await verifySignature(e, pathname, sig, hmacKey) &&
+        (pathname.endsWith(".m3u8") || !await verifySignature(e, directoryScope(directoryOf(pathname)), sig, hmacKey))) {
       return cors(new Response("bad signature", { status: 403 }));
     }
 
@@ -76,7 +80,8 @@ export default {
 // ── 플레이리스트 되쓰기 ───────────────────────────────────────────────
 
 async function rewritePlaylist(text, basePathname, expires, hmacKey) {
-  const baseDir = basePathname.slice(0, basePathname.lastIndexOf("/") + 1); // /sintel/
+  const baseDir = directoryOf(basePathname); // /sintel/
+  let directorySignature;
   return (await Promise.all(text
     .split("\n")
     .map(async (line) => {
@@ -90,6 +95,10 @@ async function rewritePlaylist(text, basePathname, expires, hmacKey) {
       // URI 라인(자식 재생목록 또는 세그먼트)
       const abs = resolvePath(baseDir, trimmed);
       if (abs === null) return line; // 외부 절대 URL 은 서명 불가 → 그대로
+      if (!abs.endsWith(".m3u8") && directoryOf(abs) === baseDir) {
+        directorySignature ??= sign(expires, directoryScope(baseDir), hmacKey);
+        return trimmed + token(trimmed, expires, await directorySignature);
+      }
       return trimmed + await appendToken(trimmed, abs, expires, hmacKey);
     }))).join("\n");
 }
@@ -105,9 +114,26 @@ async function signUriAttr(line, baseDir, expires, hmacKey) {
 }
 
 async function appendToken(ref, absPath, expires, hmacKey) {
+  return token(ref, expires, await sign(expires, absPath, hmacKey));
+}
+
+function token(ref, expires, signature) {
   const sep = ref.includes("?") ? "&" : "?";
-  const signature = await crypto.subtle.sign("HMAC", hmacKey, utf8(`${expires}\n${absPath}`));
-  return `${sep}e=${expires}&sig=${base64url(new Uint8Array(signature))}`;
+  return `${sep}e=${expires}&sig=${signature}`;
+}
+
+async function sign(expires, scope, hmacKey) {
+  const signature = await crypto.subtle.sign("HMAC", hmacKey, utf8(`${expires}\n${scope}`));
+  return base64url(new Uint8Array(signature));
+}
+
+function directoryOf(pathname) {
+  return pathname.slice(0, pathname.lastIndexOf("/") + 1);
+}
+
+function directoryScope(dir) {
+  // 경로 서명은 항상 "/"로 시작하므로 "dir:" 접두어와 겹치지 않는다.
+  return `dir:${dir}`;
 }
 
 // baseDir 기준 상대참조를 절대 경로(선행 슬래시)로 해석. 외부 절대 URL 이면 null.
