@@ -140,6 +140,9 @@ class ProrationConfirmIdempotencyTest {
     @MockitoBean
     private PaymentGateway paymentGateway;
 
+    @MockitoBean
+    private PaymentCommandService paymentCommandService; // 이중 납부 환불 전용. 이 테스트에서는 불리지 않는다
+
     // 확정 트랜잭션 안(락 보유 중)에 붙잡을 지점. 실제 직렬화는 그대로 수행해야 아웃박스가 정상 적재된다.
     @MockitoSpyBean
     private ObjectMapper objectMapper;

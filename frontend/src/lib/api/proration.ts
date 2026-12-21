@@ -23,7 +23,17 @@ async function apiCall<T>(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`API Error: ${response.status} ${errorText}`);
+    // 호출자가 "서버가 거절함"과 "응답을 못 받음"을 구분할 수 있게 상태와 서버 문구를 함께 넘긴다.
+    let message: string | undefined;
+    try {
+      message = JSON.parse(errorText)?.message;
+    } catch {
+      message = undefined;
+    }
+    throw Object.assign(
+      new Error(`API Error: ${response.status} ${errorText}`),
+      { response: { status: response.status, data: { message } } },
+    );
   }
 
   // JSON 미기대 응답은 바로 종료 (void 응답 처리)
@@ -45,9 +55,10 @@ async function apiCall<T>(
   return JSON.parse(text);
 }
 
-// 차액 결제 세션 생성
+// 차액 결제 세션 생성 (idempotencyKey: 필수, UUID. 같은 결제 의도의 재시도에는 같은 키를 보낸다)
 export async function createProrationCheckout(
   planCode: string,
+  idempotencyKey: string,
   successUrl?: string,
   cancelUrl?: string,
   paymentService?: PaymentService,
@@ -56,6 +67,7 @@ export async function createProrationCheckout(
     method: "POST",
     body: JSON.stringify({
       planCode,
+      idempotencyKey,
       successUrl,
       cancelUrl,
       paymentService,
@@ -94,7 +106,7 @@ export interface ProrationCheckoutResponse {
 }
 
 export interface ProrationPaymentResponse {
-  success: boolean;
+  success: boolean; // false 면 플랜이 바뀌지 않았고 결제한 차액은 전액 환불된다(errorMessage 에 안내)
   paymentId: number;
   planChangeResult?: {
     changeType: "UPGRADE";

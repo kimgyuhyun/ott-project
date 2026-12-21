@@ -42,7 +42,7 @@ public class IdempotencyKey {
     @Column(nullable = false)
     private LocalDateTime createdAt; // 생성 시각
 
-    // 첫 응답 재생용(체크아웃만 채운다, #191). 다른 용도의 키는 비어 있다.
+    // 첫 응답 재생용(체크아웃과 차액 결제 세션 생성만 채운다, #191). 다른 용도의 키는 비어 있다.
     @Column(name = "user_id")
     private Long userId; // 키를 만든 사용자. 남의 키로 남의 응답을 받지 못하게 한다
 

@@ -32,7 +32,9 @@ public class ProrationPaymentController {
 
     @Operation(summary = "차액 결제 세션 생성", description = "플랜 업그레이드 시 차액 결제 세션을 생성합니다.")
     @ApiResponse(responseCode = "200", description = "세션 생성 성공")
-    @ApiResponse(responseCode = "400", description = "잘못된 요청: 유효하지 않은 플랜 또는 차액 없음")
+    @ApiResponse(responseCode = "400", description = "잘못된 요청: 유효하지 않은 플랜, 차액 없음, 멱등키 누락·형식 오류")
+    @ApiResponse(responseCode = "409", description = "쓸 수 없는 멱등키")
+    @ApiResponse(responseCode = "422", description = "같은 멱등키에 다른 내용")
     @PostMapping("/api/payments/proration")
     public ResponseEntity<Map<String, Object>> createProrationCheckout(
             @RequestBody ProrationPaymentRequestDto request, HttpSession session) {
@@ -42,7 +44,9 @@ public class ProrationPaymentController {
     }
 
     @Operation(summary = "차액 결제 완료 처리", description = "차액 결제 성공 시 플랜을 즉시 변경합니다.")
-    @ApiResponse(responseCode = "200", description = "결제 완료 처리 성공")
+    @ApiResponse(
+            responseCode = "200",
+            description = "결제 완료 처리 성공. 이미 대상 플랜 이상을 쓰고 있으면 success=false 이고 결제한 차액은 전액 환불된다")
     @ApiResponse(responseCode = "400", description = "잘못된 요청: 이미 처리된 결제 또는 유효하지 않은 상태")
     @ApiResponse(responseCode = "404", description = "결제를 찾을 수 없음")
     @PostMapping("/api/payments/proration/{paymentId}/complete")

@@ -13,6 +13,7 @@ import lombok.Data;
  * - successUrl: 성공 시 리다이렉트 URL
  * - cancelUrl: 취소 시 리다이렉트 URL
  * - paymentService: 결제 서비스 (kakao, toss, nice 등)
+ * - idempotencyKey: 멱등키(필수, UUID). 같은 결제 의도의 재시도에는 같은 값을 보낸다
  */
 @Data
 public class ProrationPaymentRequestDto {
@@ -20,4 +21,5 @@ public class ProrationPaymentRequestDto {
     private String successUrl; // 성공 URL
     private String cancelUrl; // 취소 URL
     private String paymentService; // 결제 서비스
+    private String idempotencyKey; // 멱등키(필수, UUID)
 }

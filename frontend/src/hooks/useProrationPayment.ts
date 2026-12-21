@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { IamportResponse, IamportRequestPayData } from "@/types/iamport";
 import {
   createProrationCheckout,
@@ -42,6 +42,12 @@ export const useProrationPayment = () => {
     retryCount: 0,
   });
   const { user } = useAuth();
+  // 진행 중인 결제 의도의 멱등키. 결제창이 끝나거나 서버가 실패로 답하면 비운다.
+  const checkoutIntentRef = useRef<{
+    key: string;
+    planCode: string;
+    paymentService: PaymentService;
+  } | null>(null);
 
   // PG 매핑 - 타입 안전성 강화
   const PG_MAP: Record<PaymentService, ValidPgCode> = {
@@ -73,10 +79,26 @@ export const useProrationPayment = () => {
       paymentService: request.paymentService,
     });
 
+    // 같은 의도의 재시도(응답 유실 뒤 다시 누름)에는 같은 키를 보내 서버가 첫 응답을 돌려주게 한다.
+    // 플랜이나 결제 서비스를 바꿨으면 다른 의도다(같은 키에 다른 내용을 보내면 서버가 422 로 거절한다).
+    const intent = checkoutIntentRef.current;
+    const idempotencyKey =
+      intent &&
+      intent.planCode === request.planCode &&
+      intent.paymentService === request.paymentService
+        ? intent.key
+        : crypto.randomUUID();
+    checkoutIntentRef.current = {
+      key: idempotencyKey,
+      planCode: request.planCode,
+      paymentService: request.paymentService,
+    };
+
     try {
       // 1. 백엔드에서 차액 결제 세션 생성
       const checkoutResponse = await createProrationCheckout(
         request.planCode,
+        idempotencyKey,
         request.successUrl,
         request.cancelUrl,
         request.paymentService,
@@ -162,6 +184,8 @@ export const useProrationPayment = () => {
         });
 
         IMP.request_pay(paymentData, async (response: IamportResponse) => {
+          // 결제창이 끝났다(성공·실패·취소 모두). 다음 결제는 새 키로 한다.
+          checkoutIntentRef.current = null;
           // 응답 타입 검증
           const validation = validatePaymentResponse(response);
           if (!validation.isValid) {
@@ -198,6 +222,20 @@ export const useProrationPayment = () => {
                 checkoutResponse.paymentId,
                 response.imp_uid,
               );
+              if (!result.success) {
+                // 다른 탭에서 이미 올린 플랜이다. 플랜은 그대로이고 이번 차액은 서버가 전액 환불한다.
+                const error = new PaymentError(
+                  PaymentErrorCode.PAYMENT_FAILED,
+                  result.errorMessage || "차액 결제에 실패했습니다.",
+                );
+                setPaymentState((prev) => ({
+                  ...prev,
+                  status: "error",
+                  error,
+                }));
+                resolve({ success: false, errorMessage: error.message });
+                return;
+              }
               logPaymentEvent("Proration payment completed", {
                 paymentId: checkoutResponse.paymentId,
                 planChangeResult: result.planChangeResult,
@@ -251,8 +289,23 @@ export const useProrationPayment = () => {
       logPaymentEvent("Proration payment process error", { error: err });
 
       let paymentError: PaymentError;
+      const response = (
+        err as {
+          response?: { status?: number; data?: { message?: string } };
+        }
+      )?.response;
+      // 서버가 답한 실패면 이 의도는 끝났다. 응답 자체를 못 받았으면 같은 키로 다시 보내야 한다.
+      if (response) {
+        checkoutIntentRef.current = null;
+      }
       if (err instanceof PaymentError) {
         paymentError = err;
+      } else if (response?.status === 409 || response?.status === 422) {
+        paymentError = new PaymentError(
+          PaymentErrorCode.CHECKOUT_FAILED,
+          response.data?.message || "결제를 시작할 수 없습니다.",
+          err as Error,
+        );
       } else if (err instanceof Error) {
         paymentError = new PaymentError(
           PaymentErrorCode.NETWORK_ERROR,

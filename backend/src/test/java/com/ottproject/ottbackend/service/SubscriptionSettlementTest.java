@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +32,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -61,6 +65,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -72,6 +77,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * - 결제 1건은 구독 기간을 정확히 한 번만 바꾼다. 확정 경로(배치·웹훅·대사)의 도착 순서와 무관하다.
  * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
  * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
+ * - 같은 차액을 두 번 내면 두 번째는 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
  *
  * 왜 서비스를 모두 실물로 두나
  * - 결함이 PaymentCommandService 와 RecurringBillingService 와 MembershipCommandService 사이의 경계에 있다.
@@ -87,6 +93,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
     BillingAttemptRecorder.class,
     PaymentCommandService.class,
     ProrationPaymentService.class,
+    PaymentReconciliationService.class,
     AdminSubscriptionService.class
 })
 @Testcontainers(disabledWithoutDocker = true)
@@ -142,6 +149,8 @@ class SubscriptionSettlementTest {
 
     private static final long BASIC_PRICE = 9900L;
     private static final long PREMIUM_PRICE = 14900L;
+    private static final String KEY_1 = "00000000-0000-0000-0000-000000000001";
+    private static final String KEY_2 = "00000000-0000-0000-0000-000000000002";
 
     @Autowired
     private MembershipCommandService membershipCommandService;
@@ -154,6 +163,9 @@ class SubscriptionSettlementTest {
 
     @Autowired
     private ProrationPaymentService prorationPaymentService;
+
+    @Autowired
+    private PaymentReconciliationService paymentReconciliationService;
 
     @Autowired
     private AdminSubscriptionService adminSubscriptionService;
@@ -535,6 +547,127 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 차액 결제 이중 납부 =====
+
+    @Test
+    @DisplayName("차액 결제창을 같은 키로 다시 열면 첫 응답을 돌려주고 결제는 하나만 생긴다")
+    void prorationCheckoutReplaysFirstResponse() {
+        Long userId = subscriber("replay@example.com");
+
+        Map<String, Object> first = prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+        Map<String, Object> replayed = prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+
+        assertThat(replayed.get("providerSessionId")).isEqualTo(first.get("providerSessionId"));
+        assertThat(((Number) replayed.get("paymentId")).longValue()).isEqualTo(first.get("paymentId"));
+        assertThat(replayed.get("pg")).isEqualTo(first.get("pg"));
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("같은 키의 차액 결제 요청이 동시에 와도 결제는 하나만 생기고 둘 다 같은 응답을 받는다")
+    void concurrentProrationCheckoutWithSameKey_createsOnePayment() throws Exception {
+        Long userId = subscriber("replay-race@example.com");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<Map<String, Object>>> second = new AtomicReference<>();
+        willAnswer(
+                        invocation -> { // 첫 요청이 결제사에 사전 등록하는 동안 두 번째 요청이 온다
+                            if (second.get() == null) {
+                                second.set(pool.submit(() -> prorationPaymentService.createProrationCheckout(
+                                        userId, prorationRequest(KEY_1))));
+                                awaitLockWaitOrDone(second.get());
+                            }
+                            return null;
+                        })
+                .given(paymentGateway)
+                .prepare(any(), anyLong());
+        try {
+            Map<String, Object> first =
+                    prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+            assertThat(second.get().get(10, TimeUnit.SECONDS).get("providerSessionId"))
+                    .isEqualTo(first.get("providerSessionId"));
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("차액 결제 멱등키가 없거나 UUID 가 아니면 400, 다른 내용이면 422, 남의 키면 409 이고 결제를 만들지 않는다")
+    void prorationCheckoutRejectsUnusableKey() {
+        Long userId = subscriber("key-owner@example.com");
+        Long otherId = subscriber("key-other@example.com");
+        prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+        ProrationPaymentRequestDto otherContent = prorationRequest(KEY_1);
+        otherContent.setPaymentService("toss");
+
+        assertThat(checkoutStatus(userId, prorationRequest(null))).isEqualTo(400);
+        assertThat(checkoutStatus(userId, prorationRequest("not-a-uuid"))).isEqualTo(400);
+        assertThat(checkoutStatus(userId, otherContent)).isEqualTo(422);
+        assertThat(checkoutStatus(otherId, prorationRequest(KEY_1))).isEqualTo(409);
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("탭 두 개에서 차액을 두 번 내면 두 번째 차액은 전액 환불되고 구독은 그대로다")
+    void secondProrationPayment_isRefunded() {
+        Long userId = subscriber("two-tabs@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, first, "imp_1");
+        Map<String, Object> before = subscription(userId);
+        List<String> claimAtRefundCall = new ArrayList<>();
+        givenRefund(() -> claimAtRefundCall.add(refundClaimStatus(second)));
+
+        Map<String, Object> response = completeProration(userId, second, "imp_2");
+
+        assertThat(claimAtRefundCall).as("환불 호출 시점에 커밋돼 있는 시도 기록").containsExactly("CLAIMED");
+        verify(paymentGateway).issueRefund("imp_2", prorationAmount(second));
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(second)).isEqualTo("CONFIRMED");
+        assertThat(paymentStatus(first)).isEqualTo("SUCCEEDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(response.get("success")).isEqualTo(false);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+                .as("영수증 메일")
+                .isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PaymentGateway.RefundStatus.class,
+            names = {"NOT_REFUNDED", "REFUNDED"})
+    @DisplayName("이중 납부 환불의 결과를 모르면 대사가 끝까지 마무리하고, 구독은 그대로다")
+    void unsettledDuplicateRefund_isFinishedByReconciliation(PaymentGateway.RefundStatus actual) {
+        Long userId = subscriber("refund-timeout@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, first, "imp_1");
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+        completeProration(userId, second, "imp_2");
+        assertThat(paymentStatus(second)).as("재현 전제").isEqualTo("SUCCEEDED");
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        jdbcTemplate.update(
+                "UPDATE idempotency_keys SET created_at = ? WHERE status = 'CLAIMED'",
+                LocalDateTime.now().minusMinutes(11));
+
+        given(paymentGateway.findRefundStatus("imp_2")).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+        assertThat(refundClaimStatus(second)).as("판정 불가면 시도 기록을 유지한다").isEqualTo("CLAIMED");
+        assertThat(refunds).hasValue(0);
+
+        given(paymentGateway.findRefundStatus("imp_2")).willReturn(actual);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        assertThat(refunds).hasValue(actual == PaymentGateway.RefundStatus.NOT_REFUNDED ? 1 : 0);
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(second)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test
@@ -651,10 +784,59 @@ class SubscriptionSettlementTest {
 
     /** 프리미엄으로 올리는 차액 결제창을 연다(PENDING 결제가 생긴다) */
     private Long prorationCheckout(Long userId) {
+        return prorationCheckout(userId, KEY_1);
+    }
+
+    private Long prorationCheckout(Long userId, String key) {
+        return (Long) prorationPaymentService
+                .createProrationCheckout(userId, prorationRequest(key))
+                .get("paymentId");
+    }
+
+    private ProrationPaymentRequestDto prorationRequest(String key) {
         ProrationPaymentRequestDto request = new ProrationPaymentRequestDto();
         request.setPlanCode(premium);
-        return (Long)
-                prorationPaymentService.createProrationCheckout(userId, request).get("paymentId");
+        request.setIdempotencyKey(key);
+        return request;
+    }
+
+    private int checkoutStatus(Long userId, ProrationPaymentRequestDto request) {
+        Throwable thrown = catchThrowable(() -> prorationPaymentService.createProrationCheckout(userId, request));
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        return ((ResponseStatusException) thrown).getStatusCode().value();
+    }
+
+    /** 결제창에서 결제를 마친 뒤의 확정 호출(결제사 재검증은 통과한다) */
+    private Map<String, Object> completeProration(Long userId, Long paymentId, String impUid) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        return prorationPaymentService.completeProrationPayment(userId, paymentId, impUid);
+    }
+
+    /** 결제사가 환불을 접수하는 동안 action 을 실행한다 */
+    private void givenRefund(Runnable action) {
+        willAnswer(invocation -> {
+                    action.run();
+                    return new PaymentGateway.RefundResult();
+                })
+                .given(paymentGateway)
+                .issueRefund(any(), anyLong());
+    }
+
+    private String refundClaimStatus(Long paymentId) {
+        return observer()
+                .queryForObject(
+                        "SELECT status FROM idempotency_keys WHERE key_value = ?",
+                        String.class,
+                        "payment.refund:" + paymentId);
+    }
+
+    private Integer prorationPayments() {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM payments WHERE provider_session_id LIKE 'proration_%'", Integer.class);
+    }
+
+    private long prorationAmount(Long paymentId) {
+        return jdbcTemplate.queryForObject("SELECT price_amount FROM payments WHERE id = ?", Long.class, paymentId);
     }
 
     /** 기본 플랜 체크아웃 결제 행 */
