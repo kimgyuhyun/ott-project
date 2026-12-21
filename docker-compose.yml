@@ -80,6 +80,13 @@ services:                         # 서비스 정의 시작
     ports:
       - "127.0.0.1:6379:6379"
     command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # 비밀번호 유무와 관계없이 Redis 프로세스의 응답(PONG 또는 NOAUTH)을 확인한다.
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli PING | grep -Ex 'PONG|NOAUTH Authentication required\\.'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
     networks:
       - data                      # [SECURITY 2026-07-18] 데이터 계층 전용망
 

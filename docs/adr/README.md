@@ -27,6 +27,7 @@
 | [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 채택 | 동시 요청 20건에서 허용 20 → 4 (5회) |
 | [0018](0018-hls-hmac-signature.md) | HLS 서명을 HMAC-SHA256으로 전환한다 | 채택 | 고정 벡터와 로컬 처리시간 비교 |
 | [0019](0019-hls-directory-signature.md) | HLS 조각의 서명을 디렉터리 단위로 재사용한다 | 채택 | 서명 호출 수와 로컬 처리시간 비교 |
+| [0020](0020-redis-health-restart.md) | 응답하지 않는 단일 Redis를 워치독으로 재시작한다. 0016을 보완 | 채택 | SIGSTOP·AOF 복구 실측 |
 
 ## 아직 안 쓴 후보
 

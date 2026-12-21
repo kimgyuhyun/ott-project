@@ -308,6 +308,7 @@ application-dev.properties
 security/watchdog.log
 security/containers.state
 security/disk.state
+security/redis-health.state
 security/ALERT.txt
 # 호스트 방화벽 롤백 아티팩트(호스트 전용, 정책 덤프) — 커밋 금지
 security/*.wfw
