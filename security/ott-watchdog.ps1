@@ -377,8 +377,11 @@ if (-not $down) { Log "OK  all $($expected.Count) containers running" }
 
 # === Redis 생존 확인 =========================================================
 try {
-  $health = (& docker inspect -f '{{if and (eq .State.Status "running") .State.Health}}{{.State.Health.Status}}{{end}}' ott-redis 2>$null)
-  if ($LASTEXITCODE -eq 0 -and $health -in @('healthy','unhealthy')) {
+  # 형식 문자열에 큰따옴표를 쓰지 않는다. PowerShell 5.1 이 네이티브 명령에 넘길 때 지워서 조회가 항상 실패한다.
+  $health = (& docker inspect -f '{{if and .State.Running .State.Health (not .State.Paused) (not .State.Restarting)}}{{.State.Health.Status}}{{end}}' ott-redis 2>$null)
+  $healthRc = $LASTEXITCODE
+  if ($healthRc -ne 0) { Log "REDIS HEALTH CHECK FAILED: docker inspect rc=$healthRc" }
+  if ($healthRc -eq 0 -and $health -in @('healthy','unhealthy')) {
     $redisState = Join-Path $base 'redis-health.state'
     # 상태 파일이 없거나 깨졌으면 새로 시작한다. 예외로 두면 자동 재시작이 계속 꺼진 채로 남는다.
     $previous = try {
