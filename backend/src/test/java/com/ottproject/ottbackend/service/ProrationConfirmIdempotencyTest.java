@@ -24,6 +24,7 @@ import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,7 +50,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -228,16 +228,8 @@ class ProrationConfirmIdempotencyTest {
             assertThat(firstReachedOutbox.await(30, TimeUnit.SECONDS)).isTrue(); // 락을 쥐고 커밋 직전까지 옴
 
             // 두 번째 확정. 별도 스레드여야 별도 커넥션/트랜잭션이 열린다.
-            // 결과를 문자열로 돌려주는 이유: 성공과 "아직 대기 중"이 둘 다 null 이면 구별되지 않아,
-            // 락을 없애도 대기 단언이 통과해 버리는 가짜 테스트가 된다.
-            Future<String> second = pool.submit(() -> {
-                try {
-                    service.completeProrationPayment(userId, paymentId, SECOND_IMP_UID);
-                    return "confirmed"; // 두 번 확정됨 = 방어 실패
-                } catch (ResponseStatusException e) {
-                    return "rejected-" + e.getStatusCode().value();
-                }
-            });
+            Future<Map<String, Object>> second =
+                    pool.submit(() -> service.completeProrationPayment(userId, paymentId, SECOND_IMP_UID));
 
             // 첫 확정이 커밋하기 전에는 결제 행 락에서 대기해야 한다.
             // 여기서 이미 끝나 있으면 락이 없다는 뜻이고, 그건 곧 낡은 PENDING 을 보고 또 확정했다는 뜻이다.
@@ -246,8 +238,8 @@ class ProrationConfirmIdempotencyTest {
             releaseFirst.countDown(); // 첫 확정 커밋
 
             assertThat(first.get(30, TimeUnit.SECONDS)).isNull(); // 첫 확정은 정상 완료
-            // 기존 계약 유지: 이미 처리된 결제는 400(순차 재요청과 같은 응답)
-            assertThat(second.get(30, TimeUnit.SECONDS)).isEqualTo("rejected-400");
+            // 경합에서 진 요청도 실제 결과(플랜 반영됨)를 받는다. 다시 확정하지 않았다는 것은 아래 단언이 본다.
+            assertThat(second.get(30, TimeUnit.SECONDS)).containsEntry("success", true);
 
             // 사용자에게 보이는 증상: 영수증 메일이 두 번 나가면 안 된다
             assertThat(outboxEventRepository.count()).isEqualTo(1);
@@ -271,16 +263,18 @@ class ProrationConfirmIdempotencyTest {
     }
 
     @Test
-    @DisplayName("확정이 끝난 뒤 같은 결제를 다시 확정하면 400 - 기존 동작을 바꾸지 않는다")
-    void repeatedProrationConfirmIsRejected() {
+    @DisplayName("확정이 끝난 뒤 같은 결제를 다시 확정하면 성공 결과만 돌려주고 확정 기록을 바꾸지 않는다")
+    void repeatedProrationConfirmReplaysResult() {
         releaseFirst.countDown(); // 붙잡지 않는다(순차 시나리오)
 
         service.completeProrationPayment(userId, paymentId, FIRST_IMP_UID);
 
-        Throwable thrown = catchThrowable(() -> service.completeProrationPayment(userId, paymentId, SECOND_IMP_UID));
+        assertThat(service.completeProrationPayment(userId, paymentId, SECOND_IMP_UID))
+                .containsEntry("success", true);
 
-        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
-        assertThat(((ResponseStatusException) thrown).getStatusCode().value()).isEqualTo(400);
         assertThat(outboxEventRepository.count()).isEqualTo(1);
+        assertThat(outboxSerializations.get()).isEqualTo(1);
+        assertThat(paymentRepository.findById(paymentId).orElseThrow().getProviderPaymentId())
+                .isEqualTo(FIRST_IMP_UID);
     }
 }

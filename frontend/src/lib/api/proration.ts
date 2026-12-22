@@ -76,17 +76,30 @@ export async function createProrationCheckout(
 }
 
 // 차액 결제 완료 처리 (imp_uid로 서버가 아임포트 재검증 후 플랜 즉시 변경)
+// 응답을 받지 못했거나 5xx 면 서버가 처리를 끝냈는지 알 수 없어 한 번 더 보낸다.
+// 이미 처리된 결제면 서버가 다시 처리하지 않고 실제 결과를 돌려준다.
 export async function processProrationPayment(
   paymentId: number,
   impUid: string,
 ) {
-  return apiCall<ProrationPaymentResponse>(
-    `/api/payments/proration/${paymentId}/complete`,
-    {
-      method: "POST",
-      body: JSON.stringify({ impUid }),
-    },
-  );
+  const send = () =>
+    apiCall<ProrationPaymentResponse>(
+      `/api/payments/proration/${paymentId}/complete`,
+      {
+        method: "POST",
+        body: JSON.stringify({ impUid }),
+      },
+    );
+  try {
+    return await send();
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response
+      ?.status;
+    if (status !== undefined && status < 500) {
+      throw error;
+    }
+    return send();
+  }
 }
 
 // 차액 계산 조회
