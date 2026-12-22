@@ -383,12 +383,50 @@ class ImportPaymentGatewayTest {
         }
 
         @Test
+        @DisplayName("토큰 발급의 404 는 기록 없음이 아니라 조회 실패다 - 결제를 조회하지도 못했다")
+        void tokenNotFoundIsLookupFailure() {
+            given(rest.exchange(
+                            endsWith("/users/getToken"),
+                            any(HttpMethod.class),
+                            any(HttpEntity.class),
+                            any(Class.class)))
+                    .willThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+            PaymentGateway.ReconcileResult r = gateway.findPaymentBySessionId(MERCHANT_UID);
+
+            assertThat(r.found).isFalse();
+            assertThat(r.lookupFailed).isTrue();
+        }
+
+        @Test
         @DisplayName("5xx 는 조회 실패다")
         void serverErrorIsLookupFailure() throws Exception {
             givenLookupThrows(HttpServerErrorException.create(HttpStatus.BAD_GATEWAY, "Bad Gateway", null, null, null));
 
             assertThat(gateway.findPaymentBySessionId(MERCHANT_UID).lookupFailed)
                     .isTrue();
+        }
+
+        /**
+         * 문서가 정한 "거래 없음"은 404 다. 200 인데 결제 정보가 없으면 결제사가 무엇을 답한 것인지 모른다.
+         * 이것을 기록 없음으로 읽으면 승인된 재청구가 CANCELED 로 닫히고 새 주문번호로 다시 청구된다.
+         */
+        @ParameterizedTest
+        @ValueSource(strings = {REJECTED, WITHOUT_CODE, "{\"code\":0,\"message\":null,\"response\":null}"})
+        @DisplayName("200 인데 결제 정보가 없으면 기록 없음이 아니라 조회 실패다")
+        void okWithoutPaymentIsLookupFailure(String body) throws Exception {
+            Object tokenResponse = newTokenResponse("test-token");
+            Map<?, ?> parsed = new ObjectMapper().readValue(body, Map.class);
+            given(rest.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                    .willAnswer(invocation -> {
+                        String url = invocation.getArgument(0);
+                        return ResponseEntity.ok(url.endsWith("/users/getToken") ? tokenResponse : parsed);
+                    });
+
+            PaymentGateway.ReconcileResult r = gateway.findPaymentBySessionId(MERCHANT_UID);
+
+            assertThat(r.found).isFalse();
+            assertThat(r.lookupFailed).isTrue();
         }
 
         private void givenLookupThrows(RuntimeException failure) throws Exception {
@@ -450,6 +488,62 @@ class ImportPaymentGatewayTest {
                     "{\"code\":0,\"message\":null," + "\"response\":{\"status\":\"failed\",\"imp_uid\":\"imp_1\"}}");
 
             assertThatThrownBy(this::charge).isInstanceOf(PaymentGateway.ChargeException.class);
+        }
+
+        /**
+         * 거절로 처리하면 다음 시도가 새 주문번호로 나가므로, 승인됐을 수 있는 응답은 대사가 확인할 때까지 남겨야 한다.
+         */
+        @ParameterizedTest
+        @ValueSource(
+                strings = {
+                    "",
+                    "<html>502 Bad Gateway</html>",
+                    WITHOUT_CODE,
+                    "{\"code\":0,\"message\":null,\"response\":null}",
+                    "{\"code\":0,\"message\":null,\"response\":{\"status\":\"paid\"}}",
+                    "{\"code\":0,\"message\":null,\"response\":{\"status\":\"ready\",\"imp_uid\":\"imp_1\"}}"
+                })
+        @DisplayName("200 이지만 승인도 거절도 읽어낼 수 없는 응답은 거절이 아니라 결과 불명이다")
+        void unreadableResponseIsAmbiguous(String body) throws Exception {
+            givenAgainResponds(body);
+
+            assertThatThrownBy(this::charge)
+                    .extracting(e -> ((PaymentGateway.ChargeException) e).failureType)
+                    .isEqualTo(PaymentGateway.FailureType.AMBIGUOUS);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {408, 429})
+        @DisplayName("408·429 는 처리됐는지 알 수 없으므로 결과 불명이다")
+        void timeoutAndThrottleAreAmbiguous(int httpStatus) throws Exception {
+            Object tokenResponse = newTokenResponse("test-token");
+            given(rest.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                    .willAnswer(invocation -> {
+                        String url = invocation.getArgument(0);
+                        if (url.endsWith("/users/getToken")) {
+                            return ResponseEntity.ok(tokenResponse);
+                        }
+                        throw new HttpClientErrorException(HttpStatus.valueOf(httpStatus));
+                    });
+
+            assertThatThrownBy(this::charge)
+                    .extracting(e -> ((PaymentGateway.ChargeException) e).failureType)
+                    .isEqualTo(PaymentGateway.FailureType.AMBIGUOUS);
+        }
+
+        @ParameterizedTest
+        @ValueSource(
+                strings = {
+                    "{\"code\":-1,\"message\":\"한도 초과\",\"response\":null}",
+                    "{\"code\":0,\"message\":null,\"response\":{\"status\":\"failed\",\"imp_uid\":\"imp_1\"}}"
+                })
+        @DisplayName("결제사가 거절을 명시하면 확정 거절이다 - 결과 불명으로 넓히면 다음 결제수단으로 넘어가지 못한다")
+        void explicitDeclineStaysDecline(String body) throws Exception {
+            givenAgainResponds(body);
+
+            assertThatThrownBy(this::charge)
+                    .extracting(e -> ((PaymentGateway.ChargeException) e).failureType)
+                    .isEqualTo(PaymentGateway.FailureType.SOFT_DECLINE);
         }
 
         @Test
