@@ -42,6 +42,9 @@ class PaymentReconciliationServiceTest {
     private PaymentCommandService paymentCommandService;
 
     @Mock
+    private ProrationPaymentService prorationPaymentService;
+
+    @Mock
     private IdempotencyKeyRepository idempotencyKeyRepository;
 
     private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
@@ -50,7 +53,11 @@ class PaymentReconciliationServiceTest {
     @BeforeEach
     void setUp() {
         service = new PaymentReconciliationService(
-                paymentRepository, paymentCommandService, idempotencyKeyRepository, meterRegistry);
+                paymentRepository,
+                paymentCommandService,
+                prorationPaymentService,
+                idempotencyKeyRepository,
+                meterRegistry);
         service.registerCounters();
     }
 

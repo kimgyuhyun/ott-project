@@ -132,7 +132,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // 3. 데이터 검증
         validateWebhookData(event);
 
-        // 3-1. 차액(proration) 결제는 전용 확정 경로(ProrationPaymentService.completeProrationPayment)가
+        // 3-1. 차액(proration) 결제는 전용 확정 경로(ProrationPaymentService 의 클라 확정과 대사)가
         //       재검증·플랜 변경을 전담한다. 웹훅이 여기서 확정하면 markSucceededAndProvision이 '새 구독'을
         //       중복 생성하고, 클라 확정과 레이스(이미 처리된 결제)를 일으키므로 확인만 하고 무시한다(멱등, 200 OK).
         if (event.providerSessionId != null && event.providerSessionId.startsWith("proration_")) {
@@ -1352,7 +1352,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
             return null; // 대상 아님(이미 확정/취소됨)
         }
-        // 차액(proration) 결제는 자체 complete 경로가 플랜 변경을 처리한다.
+        // 차액(proration) 결제는 ProrationPaymentService.reconcilePending 이 플랜 변경까지 처리한다.
         // 여기서 확정하면 markSucceededAndProvision이 '새 구독'을 만들어 오처리되므로 건너뛴다.
         if (payment.getProviderSessionId() != null
                 && payment.getProviderSessionId().startsWith("proration_")) {
@@ -1378,7 +1378,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      *   기록이 있으면 기존 대사 규칙으로 정리한다. 결론을 못 내면 INCONCLUSIVE 로 남아 매 주기 경보용 카운터에 잡힌다.
      * - ready 를 닫아도 되는 이유: 결제창은 카드(pay_method card)만 써서 입금을 기다리는 가상계좌가 없다.
      *   닫힌 뒤 성공이 늦게 확정되더라도 markSucceededAndProvision 은 CANCELED 를 막지 않으므로 결제한 사용자는 지급받는다.
-     * - 차액 결제는 대사가 확정하지 못한다(prepareReconcile 주석). 결제사에 기록이 있으면 사람이 본다.
+     * - 기간을 넘긴 차액 결제는 결제사에 기록이 있으면 사람이 본다. 그사이 구독이 갱신됐을 수 있어, 지금 플랜을 올리면
+     *   낸 차액과 맞지 않는 기간에 적용된다.
      *
      * @return 정리 결과(ReconcileOutcome)
      */

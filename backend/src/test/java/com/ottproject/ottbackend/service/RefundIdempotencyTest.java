@@ -96,6 +96,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
     JpaSliceTestSupport.class,
     PaymentCommandService.class,
     PaymentReconciliationService.class,
+    ProrationPaymentService.class,
     SimpleMeterRegistry.class // 대사 서비스의 판정 불가 카운터용. @DataJpaTest 슬라이스에는 MeterRegistry 가 없다
 })
 @Testcontainers(disabledWithoutDocker = true)
