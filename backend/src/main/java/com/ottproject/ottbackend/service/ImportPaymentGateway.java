@@ -340,7 +340,7 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
      * merchant_uid로 결제 상태 역조회
      * - GET /payments/find/{merchant_uid} 사용. 결제 시도가 없으면 found=false.
      * - 조회 자체가 실패하면(네트워크, 5xx, 재시도 후 401) lookupFailed=true 로 "기록 없음"과 구분한다.
-     *   기록 없음은 404 하나뿐이다(https://api.iamport.kr/api/docs "거래건이 존재하지 않는 경우"). 200 인데 결제
+     *   기록 없음은 이 조회의 404 하나뿐이다(https://api.iamport.kr/api/docs "거래건이 존재하지 않는 경우"). 200 인데 결제
      *   정보가 없으면 조회 실패로 본다. 기록 없음으로 읽으면 대사가 승인된 재청구를 CANCELED 로 닫고 다시 청구한다.
      * - 아임포트 원문 status 는 여기서 ReconcileStatus 로 정규화한다(어휘를 아는 유일한 지점).
      */
@@ -349,11 +349,21 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
         ReconcileResult r = new ReconcileResult();
         try {
             // 순수 조회라 401 이면 토큰을 새로 받아 한 번 다시 부른다
-            ResponseEntity<java.util.Map> response = callWithTokenRetryingOnce(token -> rest.exchange(
-                    apiBase + "/payments/find/" + merchantUid,
-                    HttpMethod.GET,
-                    new HttpEntity<>(bearer(token)),
-                    java.util.Map.class));
+            ResponseEntity<java.util.Map> response = callWithTokenRetryingOnce(token -> {
+                try {
+                    return rest.exchange(
+                            apiBase + "/payments/find/" + merchantUid,
+                            HttpMethod.GET,
+                            new HttpEntity<>(bearer(token)),
+                            java.util.Map.class);
+                } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
+                    return null; // 여기서 잡아야 토큰 발급의 404 가 기록 없음으로 섞이지 않는다
+                }
+            });
+            if (response == null) {
+                log.info("merchant_uid로 결제 역조회 - 결제사에 기록 없음(404) - merchant_uid: {}", merchantUid);
+                return r; // found=false, lookupFailed=false
+            }
             if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
                 r.lookupFailed = true; // 예외 없이 돌아온 비정상 응답 = 판정할 수 없다
                 return r;
@@ -376,9 +386,6 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
             r.amount = (amt == null ? 0L : amt.longValue());
             r.receiptUrl = (String) res.get("receipt_url");
             return r;
-        } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
-            log.info("merchant_uid로 결제 역조회 - 결제사에 기록 없음(404) - merchant_uid: {}", merchantUid);
-            return r; // found=false, lookupFailed=false
         } catch (Exception e) {
             log.warn("merchant_uid로 결제 역조회 실패 - merchant_uid: {}", merchantUid, e);
             r.lookupFailed = true;

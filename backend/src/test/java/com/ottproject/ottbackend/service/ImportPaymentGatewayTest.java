@@ -383,6 +383,22 @@ class ImportPaymentGatewayTest {
         }
 
         @Test
+        @DisplayName("토큰 발급의 404 는 기록 없음이 아니라 조회 실패다 - 결제를 조회하지도 못했다")
+        void tokenNotFoundIsLookupFailure() {
+            given(rest.exchange(
+                            endsWith("/users/getToken"),
+                            any(HttpMethod.class),
+                            any(HttpEntity.class),
+                            any(Class.class)))
+                    .willThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+            PaymentGateway.ReconcileResult r = gateway.findPaymentBySessionId(MERCHANT_UID);
+
+            assertThat(r.found).isFalse();
+            assertThat(r.lookupFailed).isTrue();
+        }
+
+        @Test
         @DisplayName("5xx 는 조회 실패다")
         void serverErrorIsLookupFailure() throws Exception {
             givenLookupThrows(HttpServerErrorException.create(HttpStatus.BAD_GATEWAY, "Bad Gateway", null, null, null));
