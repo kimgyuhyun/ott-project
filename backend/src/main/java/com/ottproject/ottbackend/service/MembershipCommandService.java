@@ -87,7 +87,14 @@ public class MembershipCommandService {
             // 방금 낸 기간을 새 결제수단으로 또 청구했다. 결제한 플랜으로 바꾸고 지금부터 기간을 준다.
             // renewUntil 이 ACTIVE 복구·재시도 횟수 초기화·다음 청구일 이동을 함께 하므로, 배치는 이 행을 다시 뽑지 않고
             // 이미 예약된 재시도 메시지는 prepareRetry 의 "PAST_DUE 가 아니면 건너뜀" 가드에 걸려 버려진다.
-            if (latest.getStatus() == MembershipSubscriptionStatus.PAST_DUE) {
+            // 만료됐지만 배치가 아직 청구하지 않은 구독(ACTIVE + 자동갱신)도 같다. 새 행을 만들면 만료된 행이 청구
+            // 대상으로 남아 다음 배치가 방금 낸 기간을 또 청구한다. 해지 예약으로 끝난 구독은 청구 대상이 아니므로
+            // 되살리지 않고, 아래에서 자동갱신이 켜진 새 구독을 만든다.
+            boolean expiredButRenewing = latest.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                    && latestEnd != null
+                    && latest.isAutoRenew()
+                    && !latest.isCancelAtPeriodEnd();
+            if (latest.getStatus() == MembershipSubscriptionStatus.PAST_DUE || expiredButRenewing) {
                 latest.changePlanTo(plan);
                 latest.renewUntil(now.plusMonths(plan.getPeriodMonths()), now);
                 return;
@@ -111,9 +118,10 @@ public class MembershipCommandService {
      * - nextPlan/planChangeScheduledAt/changeType 를 초기화하여 전환 예약을 해제한다.
      */
     public void cancelScheduledPlanChange(Long userId) {
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         if (currentSubscription.getNextPlan() == null) {
@@ -196,7 +204,11 @@ public class MembershipCommandService {
      *   autoRenew=true 로 살아남아 정기결제 배치가 익명화된 계정에 계속 청구한다.
      */
     public void cancelImmediatelyForWithdrawal(Long userId) {
-        List<MembershipSubscription> subs = subscriptionRepository.findAllByUserAndStatusIn(
+        // 호출자(탈퇴)가 이 뒤에 사용자 행을 고친다. 구독을 먼저 잠그면 users → subscriptions 순서로 잠그는
+        // subscribe 와 서로를 기다리므로, 사용자 행을 먼저 잠근다.
+        userRepository.limitLockWait("5s");
+        userRepository.findByIdForUpdate(userId);
+        List<MembershipSubscription> subs = subscriptionRepository.findAllByUserAndStatusInForUpdate(
                 userId,
                 List.of(
                         MembershipSubscriptionStatus.ACTIVE,
@@ -216,9 +228,10 @@ public class MembershipCommandService {
      * - 해지 예약을 취소하고 정기결제를 재개한다
      */
     public void resume(Long userId) {
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription sub = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         // 해지 예약 상태인지 확인
@@ -239,9 +252,10 @@ public class MembershipCommandService {
      */
     public MembershipPlanChangeResponseDto changePlan(Long userId, MembershipPlanChangeRequestDto request) {
         // 현재 활성 구독 조회
+        userRepository.limitLockWait("5s");
         LocalDateTime now = LocalDateTime.now();
         MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .findActiveEffectiveByUserForUpdate(userId, MembershipSubscriptionStatus.ACTIVE, now)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
 
         // 새로운 플랜 조회

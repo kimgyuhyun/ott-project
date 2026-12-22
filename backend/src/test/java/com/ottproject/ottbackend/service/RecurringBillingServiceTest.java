@@ -30,6 +30,7 @@ import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -78,6 +79,9 @@ class RecurringBillingServiceTest {
     private PaymentRepository paymentRepository;
 
     @Mock
+    private UserRepository userRepository;
+
+    @Mock
     private PaymentGateway paymentGateway;
 
     @Mock
@@ -118,6 +122,7 @@ class RecurringBillingServiceTest {
                 LocalDateTime.now().plusDays(10));
         ReflectionTestUtils.setField(sub, "id", SUB_ID); // PK 는 영속화가 채우는 값이라 테스트에서만 주입
         sub.recordDeclinedCharge(LocalDateTime.now(), "CARD_DECLINED", "1차 청구 실패"); // → PAST_DUE, retryCount=1
+        sub.scheduleNextBillingAt(LocalDateTime.now().minusMinutes(1)); // 청구일이 도래해 배치 대상이다
 
         // retryBilling 은 단계마다 트랜잭션 경계를 만들려고 자기 자신을 프록시로 호출한다.
         // 단위 테스트에는 프록시가 없으므로 자기 참조를 직접 꽂아준다(트랜잭션은 어차피 no-op).
@@ -316,7 +321,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pending));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pending));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -345,7 +350,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -366,7 +371,7 @@ class RecurringBillingServiceTest {
                 .willReturn(List.of(card));
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
-        given(attemptRecorder.isAlreadyDeclined(anyString())).willReturn(false); // 아직 진행 중인 시도
+        given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(false); // 아직 진행 중인 시도
 
         service.retryBilling(SUB_ID, 1);
 
@@ -396,13 +401,13 @@ class RecurringBillingServiceTest {
                 .willReturn(List.of(primary, backup));
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(100L), anyString(), any(Money.class)))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
-        given(attemptRecorder.isAlreadyDeclined(anyString())).willReturn(true); // 이미 FAILED 로 닫힌 시도
+        given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(true); // 이미 FAILED 로 닫힌 시도
         given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(200L), anyString(), any(Money.class)))
                 .willReturn(PAYMENT_ID);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_backup"), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -459,7 +464,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_backup"), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.retryBilling(SUB_ID, 1);
 
@@ -573,11 +578,11 @@ class RecurringBillingServiceTest {
         sub.applyImmediateCancellation(LocalDateTime.now());
         given(membershipSubscriptionQueryMapper.findSubscriptionsForBilling(anyList(), any()))
                 .willReturn(List.of(mapperShapedSubscription(SUB_ID)));
-        given(subscriptionRepository.findById(SUB_ID)).willReturn(Optional.of(sub));
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
 
         service.runRecurringBilling();
 
-        verify(subscriptionRepository).findById(SUB_ID);
+        verify(subscriptionRepository).findByIdForUpdate(SUB_ID);
         verifyNoInteractions(paymentMethodRepository, attemptRecorder, paymentGateway);
         assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.CANCELED);
     }
@@ -610,7 +615,7 @@ class RecurringBillingServiceTest {
         charge.providerPaymentId = "imp_canceled";
         charge.paidAt = now;
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(payment));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(payment));
 
         service.finishCharge(SUB_ID, RecurringBillingService.ChargeOutcome.charged(PAYMENT_ID, charge), now);
 
@@ -634,8 +639,7 @@ class RecurringBillingServiceTest {
                 .willReturn(List.of());
         given(membershipSubscriptionQueryMapper.findSubscriptionsForBilling(anyList(), any()))
                 .willReturn(List.of(mapperShapedSubscription(SUB_ID))); // 매퍼가 실제로 돌려주는 모양
-        given(subscriptionRepository.findById(SUB_ID)).willReturn(Optional.of(sub)); // 1단계
-        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub)); // 3단계
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub)); // 1·3단계
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
@@ -644,7 +648,7 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.runRecurringBilling();
 
@@ -673,9 +677,8 @@ class RecurringBillingServiceTest {
         given(membershipSubscriptionQueryMapper.findSubscriptionsForBilling(anyList(), any()))
                 .willReturn(List.of(mapperShapedSubscription(brokenId), mapperShapedSubscription(SUB_ID)));
         // 앞 건이 터진다. 배치 전체가 한 트랜잭션이던 시절에는 여기서 뒤 구독이 전부 날아갔다.
-        given(subscriptionRepository.findById(brokenId))
+        given(subscriptionRepository.findByIdForUpdate(brokenId))
                 .willThrow(new DataAccessResourceFailureException("connection reset"));
-        given(subscriptionRepository.findById(SUB_ID)).willReturn(Optional.of(sub));
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
@@ -685,13 +688,29 @@ class RecurringBillingServiceTest {
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
-        given(paymentRepository.findById(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(PAYMENT_ID)).willReturn(Optional.of(pendingPayment()));
 
         service.runRecurringBilling();
 
         assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.ACTIVE); // 뒤 구독은 청구됐다
         assertThat(livenessGauge()).isGreaterThan(stale); // 배치는 완주했고
         assertThat(failedItemsGauge()).isEqualTo(1.0); // 실패는 이 지표로만 보인다 - 없으면 조용히 묻힌다
+    }
+
+    @Test
+    @DisplayName("스윕이 구독 락 경합에서 지면 청구하지 않고 넘어간다 - 실패 건수에 세지 않는다")
+    void sweepSkipsContendedSubscription() {
+        given(membershipSubscriptionQueryMapper.findSubscriptionsWithScheduledPlanChanges(anyList(), any()))
+                .willReturn(List.of());
+        given(membershipSubscriptionQueryMapper.findSubscriptionsForBilling(anyList(), any()))
+                .willReturn(List.of(mapperShapedSubscription(SUB_ID)));
+        given(subscriptionRepository.findByIdForUpdate(SUB_ID))
+                .willThrow(new CannotAcquireLockException("could not obtain lock on row"));
+
+        service.runRecurringBilling();
+
+        verifyNoInteractions(paymentMethodRepository, paymentGateway);
+        assertThat(failedItemsGauge()).isZero();
     }
 
     /**
@@ -801,6 +820,7 @@ class RecurringBillingServiceTest {
                 LocalDateTime.now().plusDays(10));
         ReflectionTestUtils.setField(managed, "id", SUB_ID);
         managed.schedulePlanChange(next, LocalDateTime.now(), PlanChangeType.UPGRADE);
+        managed.scheduleNextBillingAt(LocalDateTime.now().minusMinutes(1)); // 청구일이 도래해 적용 대상이다
         return managed;
     }
 

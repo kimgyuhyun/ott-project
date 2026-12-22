@@ -1,0 +1,1096 @@
+package com.ottproject.ottbackend.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.Mockito.verify;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
+import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
+import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
+import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
+import com.ottproject.ottbackend.entity.MembershipPlan;
+import com.ottproject.ottbackend.entity.MembershipSubscription;
+import com.ottproject.ottbackend.entity.Money;
+import com.ottproject.ottbackend.entity.PaymentMethod;
+import com.ottproject.ottbackend.entity.User;
+import com.ottproject.ottbackend.enums.PaymentMethodType;
+import com.ottproject.ottbackend.enums.PaymentProvider;
+import com.ottproject.ottbackend.enums.PaymentStatus;
+import com.ottproject.ottbackend.repository.MembershipPlanRepository;
+import com.ottproject.ottbackend.repository.MyBatisSliceTestSupport;
+import com.ottproject.ottbackend.repository.PaymentMethodRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * 결제 결과가 구독에 반영되는 자리의 불변식 검증 (실제 PostgreSQL, 실제 매퍼 SQL, 실제 커밋)
+ *
+ * 무엇을 지키나
+ * - 결제 1건은 구독 기간을 정확히 한 번만 바꾼다. 확정 경로(배치·웹훅·대사)의 도착 순서와 무관하다.
+ * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
+ * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
+ * - 결제 1건을 환불하면 그 결제가 준 것(기간 또는 플랜)만 한 번 되돌린다.
+ * - 같은 차액을 두 번 내면 두 번째는 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
+ *
+ * 왜 서비스를 모두 실물로 두나
+ * - 결함이 PaymentCommandService 와 RecurringBillingService 와 MembershipCommandService 사이의 경계에 있다.
+ *   어느 하나라도 목으로 바꾸면 "잘못된 서비스로 보냈다"가 보이지 않는다. 결제사 호출만 목이다.
+ * - 환경 구성(마이그레이션 스키마, 트랜잭션 끄기, 시각 이동)은 RepayWhileActiveDoubleBillingTest 와 같다.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE) // 컨테이너 URL 을 쓰기 위해 자동 대체를 끈다
+@Import({
+    MyBatisSliceTestSupport.class, // 배치 대상 선정 SQL 을 실제 매퍼 XML 로 실행한다
+    MembershipCommandService.class,
+    RecurringBillingService.class,
+    BillingAttemptRecorder.class,
+    PaymentCommandService.class,
+    ProrationPaymentService.class,
+    PaymentReconciliationService.class,
+    AdminSubscriptionService.class
+})
+@Testcontainers(disabledWithoutDocker = true)
+@Tag("testcontainers") // testFast 가 제외하는 태그. 컨테이너를 띄우는 값이 비싸서 편집 직후 되먹임용 실행에서는 뺀다.
+@TestPropertySource(
+        properties = {
+            "spring.flyway.enabled=true",
+            "spring.jpa.hibernate.ddl-auto=validate",
+            // 서비스가 스스로 만드는 PENDING 결제의 createdAt 을 채운다(인터셉터 주석 참고)
+            "spring.jpa.properties.hibernate.session_factory.interceptor="
+                    + "com.ottproject.ottbackend.repository.SliceAuditTimestampInterceptor"
+        })
+@Transactional(propagation = Propagation.NOT_SUPPORTED) // @DataJpaTest 의 감싸는 트랜잭션을 끈다
+class SubscriptionSettlementTest {
+
+    @Container
+    @SuppressWarnings("resource") // 컨테이너 수명은 Testcontainers 가 관리한다
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:15");
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
+    }
+
+    /** 슬라이스에는 메트릭과 JSON 자동설정이 없다. */
+    @TestConfiguration
+    static class SliceBeans {
+        @Bean
+        MeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
+        }
+
+        /** 아웃박스 이벤트를 만드는 순간은 확정 트랜잭션이 구독을 바꾼 뒤 커밋하기 전이다. 경합을 끼워 넣는 자리로 쓴다. */
+        @Bean
+        ObjectMapper objectMapper() {
+            ObjectMapper mapper = new ObjectMapper() {
+                @Override
+                public String writeValueAsString(Object value) throws JsonProcessingException {
+                    beforeOutbox.get().run();
+                    return super.writeValueAsString(value);
+                }
+            };
+            mapper.findAndRegisterModules();
+            return mapper;
+        }
+    }
+
+    private static final AtomicReference<Runnable> beforeOutbox = new AtomicReference<>(() -> {});
+
+    private static final long BASIC_PRICE = 9900L;
+    private static final long PREMIUM_PRICE = 14900L;
+    private static final String KEY_1 = "00000000-0000-0000-0000-000000000001";
+    private static final String KEY_2 = "00000000-0000-0000-0000-000000000002";
+
+    @Autowired
+    private MembershipCommandService membershipCommandService;
+
+    @Autowired
+    private RecurringBillingService recurringBillingService;
+
+    @Autowired
+    private PaymentCommandService paymentCommandService;
+
+    @Autowired
+    private ProrationPaymentService prorationPaymentService;
+
+    @Autowired
+    private PaymentReconciliationService paymentReconciliationService;
+
+    @Autowired
+    private AdminSubscriptionService adminSubscriptionService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private MembershipPlanRepository planRepository;
+
+    @Autowired
+    private PaymentMethodRepository paymentMethodRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @MockitoBean
+    private PaymentGateway paymentGateway;
+
+    @MockitoBean
+    private MembershipNotificationService notificationService;
+
+    @MockitoBean
+    private BillingRetryPublisher billingRetryPublisher;
+
+    @MockitoBean
+    private PlayerProgressReadService playerProgressReadService;
+
+    /** 결제사 저장수단 청구 호출 수 */
+    private AtomicInteger charges;
+
+    private String basic;
+    private String premium;
+
+    @BeforeEach
+    void setUp() {
+        // 롤백이 없으므로 직접 지운다. users/plans 를 참조하는 행(구독·결제·결제수단)이 CASCADE 로 함께 지워진다.
+        jdbcTemplate.execute("TRUNCATE users, plans, idempotency_keys, outbox_events RESTART IDENTITY CASCADE");
+        basic = planRepository
+                .save(MembershipPlan.createBasicPlan("Basic", "설명", new Money(BASIC_PRICE, "KRW"), 1))
+                .getCode();
+        premium = planRepository
+                .save(MembershipPlan.createPremiumPlan("Premium", "설명", new Money(PREMIUM_PRICE, "KRW"), 1, null))
+                .getCode();
+        charges = new AtomicInteger();
+        givenCharge(() -> {});
+    }
+
+    // ===== 재청구 결제의 확정 순서 =====
+
+    @Test
+    @DisplayName("재청구 paid 웹훅이 결과 저장보다 먼저 와도 구독은 1개이고 1개월만 연장된다")
+    void rebillWebhookBeforeResult_extendsOnce() {
+        Long userId = expiredSubscriber("webhook-first@example.com");
+        givenCharge(() -> webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED)); // 청구 응답이 돌아오기 전에 웹훅이 온다
+
+        recurringBillingService.runRecurringBilling();
+
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("재청구 결과를 저장한 뒤 paid 웹훅이 와도 구독은 1개이고 1개월만 연장된다")
+    void rebillWebhookAfterResult_extendsOnce() {
+        Long userId = expiredSubscriber("result-first@example.com");
+
+        recurringBillingService.runRecurringBilling();
+        webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED);
+
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("재청구 응답이 타임아웃된 뒤 paid 웹훅이 오면 새 구독 대신 원래 구독을 1개월 연장한다")
+    void rebillWebhookAfterTimeout_extendsOnce() {
+        Long userId = expiredSubscriber("timeout@example.com");
+        givenChargeTimesOut();
+
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
+        webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED);
+
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PaymentStatus.class,
+            names = {"FAILED", "CANCELED"})
+    @DisplayName("재청구 실패·취소 웹훅은 그 결제만 닫고 사용자의 활성 구독을 바꾸지 않는다")
+    void rebillFailureWebhook_doesNotTouchActiveSubscription(PaymentStatus status) {
+        Long userId = expiredSubscriber("other-active@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling(); // 결과 불명 재청구가 PENDING 으로 남는다
+        jdbcTemplate.update( // 그사이 사용자가 직접 결제해 구독이 유효해졌다
+                "UPDATE subscriptions SET end_at = ?, next_billing_at = ? WHERE user_id = ?",
+                LocalDateTime.now().plusMonths(1),
+                LocalDateTime.now().plusMonths(1),
+                userId);
+        Map<String, Object> before = subscription(userId);
+
+        webhook(rebillPayment(userId), status);
+
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo(status.name());
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 배치가 뽑은 목록과 실제 상태의 차이 =====
+
+    @Test
+    @DisplayName("배치가 대상 목록을 뽑은 뒤 다른 경로가 갱신한 구독은 청구 계획을 만들지 않는다")
+    void sweepSkipsSubscriptionRenewedAfterSelection() {
+        Long userId = expiredSubscriber("stale-list@example.com");
+        Long subscriptionId = (Long) subscription(userId).get("id");
+        assertThat(recurringBillingService.prepareSweep(subscriptionId))
+                .as("재현 전제: 도래한 구독은 계획이 나온다")
+                .isNotNull();
+
+        subscribe(userId, basic); // 목록에는 남아 있지만 이미 갱신됐다
+
+        assertThat(recurringBillingService.prepareSweep(subscriptionId)).isNull();
+    }
+
+    // ===== 결과 불명으로 닫힌 재청구 =====
+
+    @Test
+    @DisplayName("결제사 장애로 CANCELED 로 닫힌 재청구는 끝난 시도로 보고 던닝으로 이어간다")
+    void expiredUnknownCharge_continuesDunning() {
+        Long userId = expiredSubscriber("outage@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        paymentCommandService.expireUnpaidPending(rebillPayment(userId), LocalDateTime.now()); // 24시간 뒤 대사가 닫는다
+
+        recurringBillingService.runRecurringBilling();
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(sub.get("status")).isEqualTo("PAST_DUE");
+        assertThat(sub.get("retry_count")).isEqualTo(1);
+
+        givenCharge(() -> {}); // 결제사가 복구됐다
+        recurringBillingService.retryBilling((Long) sub.get("id"), 1);
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("결과를 아직 모르는 재청구(PENDING)가 있으면 다시 청구하지 않고 구독도 바꾸지 않는다")
+    void pendingUnknownCharge_stopsSweep() {
+        Long userId = expiredSubscriber("pending@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Map<String, Object> before = subscription(userId);
+
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).isEqualTo(1);
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 구독을 바꾸는 경로의 행 락 =====
+
+    /**
+     * 구독 행을 고치는 다른 트랜잭션이 커밋하기 직전에 각 경로가 들어온 상황이다.
+     * MembershipSubscription 은 전체 컬럼을 UPDATE 하므로, 락 없이 읽은 경로는 상대가 커밋한 값을 자기가 읽어둔
+     * 옛 값으로 되돌린다. 상대의 변경은 어느 경로도 쓰지 않는 max_retry 로 표시한다.
+     */
+    @ParameterizedTest
+    @EnumSource(SubscriptionWriter.class)
+    @DisplayName("구독을 바꾸는 경로는 동시에 커밋된 다른 변경을 덮어쓰지 않는다")
+    void writerKeepsConcurrentChange(SubscriptionWriter writer) throws Exception {
+        Long userId = subscriber("lock@example.com");
+        Runnable path = writerPath(writer, userId);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.update("UPDATE subscriptions SET max_retry = 7 WHERE user_id = ?", userId);
+                Future<?> started = pool.submit(path);
+                awaitLockWaitOrDone(started);
+                return started;
+            });
+            running.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(subscription(userId).get("max_retry")).as("동시에 커밋된 변경").isEqualTo(7);
+    }
+
+    enum SubscriptionWriter {
+        CONFIRM_PRORATION,
+        WEBHOOK_FAILED,
+        WEBHOOK_CANCELED,
+        WEBHOOK_REFUNDED,
+        CONFIRM_REFUNDED,
+        SUBSCRIBE,
+        RESUME,
+        CHANGE_PLAN,
+        CANCEL_SCHEDULED_CHANGE,
+        WITHDRAWAL,
+        APPLY_SCHEDULED_CHANGE,
+        ADMIN_REFUND_REPAIR
+    }
+
+    /** 경로가 요구하는 사전 상태를 만들고, 락 경합 속에서 부를 호출을 돌려준다. */
+    private Runnable writerPath(SubscriptionWriter writer, Long userId) {
+        switch (writer) {
+            case CONFIRM_PRORATION -> {
+                Long paymentId = prorationCheckout(userId);
+                return () -> prorationPaymentService.confirmProrationPayment(userId, paymentId, "imp_1");
+            }
+            case WEBHOOK_FAILED -> {
+                Long paymentId = checkoutPayment(userId, "PENDING");
+                return () -> webhook(paymentId, PaymentStatus.FAILED);
+            }
+            case WEBHOOK_CANCELED -> {
+                Long paymentId = checkoutPayment(userId, "PENDING");
+                return () -> webhook(paymentId, PaymentStatus.CANCELED);
+            }
+            case WEBHOOK_REFUNDED -> {
+                Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+                return () -> webhook(paymentId, PaymentStatus.REFUNDED);
+            }
+            case CONFIRM_REFUNDED -> {
+                Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+                return () -> paymentCommandService.confirmRefunded(paymentId, BASIC_PRICE, LocalDateTime.now());
+            }
+            case SUBSCRIBE -> {
+                return () -> subscribe(userId, basic);
+            }
+            case RESUME -> {
+                membershipCommandService.cancel(userId, null);
+                return () -> membershipCommandService.resume(userId);
+            }
+            case CHANGE_PLAN -> {
+                jdbcTemplate.update(
+                        "UPDATE subscriptions SET plan_id = (SELECT id FROM plans WHERE code = ?) WHERE user_id = ?",
+                        premium,
+                        userId);
+                return () -> scheduleDowngrade(userId);
+            }
+            case CANCEL_SCHEDULED_CHANGE -> {
+                writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+                return () -> membershipCommandService.cancelScheduledPlanChange(userId);
+            }
+            case WITHDRAWAL -> {
+                return () -> membershipCommandService.cancelImmediatelyForWithdrawal(userId);
+            }
+            case APPLY_SCHEDULED_CHANGE -> {
+                writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+                expire(userId);
+                Long subscriptionId = (Long) subscription(userId).get("id");
+                return () -> recurringBillingService.applyScheduledPlanChange(subscriptionId);
+            }
+            case ADMIN_REFUND_REPAIR -> {
+                checkoutPayment(userId, "REFUNDED");
+                return () -> adminSubscriptionService.cancelSubscriptionsForRefundedPayments();
+            }
+        }
+        throw new IllegalStateException("정의되지 않은 경로: " + writer);
+    }
+
+    @Test
+    @DisplayName("차액 결제 확정과 해지가 겹쳐도 해지가 사라지지 않는다")
+    void cancelDuringProrationConfirm_survives() throws Exception {
+        Long userId = subscriber("cancel-race@example.com");
+        Long paymentId = prorationCheckout(userId);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<?>> cancel = new AtomicReference<>();
+        beforeOutbox.set(
+                () -> { // 확정이 구독을 읽고 플랜을 바꾼 뒤, 커밋하기 전
+                    cancel.set(pool.submit(() -> membershipCommandService.cancel(userId, null)));
+                    awaitLockWaitOrDone(cancel.get());
+                });
+        try {
+            prorationPaymentService.confirmProrationPayment(userId, paymentId, "imp_1");
+            cancel.get().get(10, TimeUnit.SECONDS);
+        } finally {
+            beforeOutbox.set(() -> {});
+            pool.shutdownNow();
+        }
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(sub.get("cancel_at_period_end")).as("말일 해지 예약").isEqualTo(true);
+        assertThat(sub.get("auto_renew")).as("자동갱신").isEqualTo(false);
+    }
+
+    /**
+     * 락 순서는 payments → users → subscriptions 다. 앞 순서의 행을 기다리는 동안 뒤 순서의 행을 쥐고 있으면
+     * 재결제 확정(users 를 쥐고 subscriptions 를 기다림)과 서로를 기다린다.
+     */
+    @Test
+    @DisplayName("탈퇴 해지는 사용자 행을 먼저 잠근다 - 사용자 행을 기다리는 동안 구독 행을 쥐지 않는다")
+    void withdrawalLocksUserBeforeSubscription() throws Exception {
+        Long userId = subscriber("order-user@example.com");
+
+        assertSubscriptionFreeWhileWaitingFor(
+                "SELECT id FROM users WHERE id = " + userId + " FOR UPDATE",
+                userId,
+                () -> membershipCommandService.cancelImmediatelyForWithdrawal(userId));
+    }
+
+    @Test
+    @DisplayName("예약된 플랜 변경 적용은 사용자·플랜 행을 잠그지 않고, 안내 메일에 쓸 연관을 채워 돌려준다")
+    void planChangeLocksOnlySubscription() {
+        Long userId = subscriber("join-lock@example.com");
+        writerPath(SubscriptionWriter.CHANGE_PLAN, userId).run();
+        expire(userId);
+        Long subscriptionId = (Long) subscription(userId).get("id");
+
+        MembershipSubscription applied = new TransactionTemplate(transactionManager).execute(tx -> {
+            MembershipSubscription sub = recurringBillingService.applyScheduledPlanChange(subscriptionId);
+            // 잠겨 있으면 NOWAIT 가 예외를 던진다
+            observer().queryForList("SELECT id FROM users FOR NO KEY UPDATE NOWAIT");
+            observer().queryForList("SELECT id FROM plans FOR NO KEY UPDATE NOWAIT");
+            return sub;
+        });
+
+        assertThat(applied.getUser().getEmail()).isEqualTo("join-lock@example.com");
+        assertThat(applied.getMembershipPlan().getCode()).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("재청구 결과 확정은 결제 행을 먼저 잠근다 - 결제 행을 기다리는 동안 구독 행을 쥐지 않는다")
+    void finishChargeLocksPaymentBeforeSubscription() throws Exception {
+        Long userId = expiredSubscriber("order-payment@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long paymentId = rebillPayment(userId);
+        PaymentGateway.ChargeResult result = new PaymentGateway.ChargeResult();
+        result.providerPaymentId = "imp_1";
+        result.paidAt = LocalDateTime.now();
+        Long subscriptionId = (Long) subscription(userId).get("id");
+
+        assertSubscriptionFreeWhileWaitingFor(
+                "SELECT id FROM payments WHERE id = " + paymentId + " FOR UPDATE",
+                userId,
+                () -> recurringBillingService.finishCharge(
+                        subscriptionId,
+                        RecurringBillingService.ChargeOutcome.charged(paymentId, result),
+                        LocalDateTime.now()));
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("다른 트랜잭션이 결제 행을 오래 쥐면 웹훅 반영은 무한히 기다리지 않고 실패한다")
+    void lockWaitIsBounded() throws Exception {
+        Long userId = subscriber("bounded@example.com");
+        Long paymentId = checkoutPayment(userId, "PENDING");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Throwable failure = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM payments WHERE id = ? FOR UPDATE", paymentId);
+                Future<?> blocked = pool.submit(() -> webhook(paymentId, PaymentStatus.SUCCEEDED));
+                return catchThrowable(() -> blocked.get(15, TimeUnit.SECONDS));
+            });
+            assertThat(failure).hasCauseInstanceOf(PessimisticLockingFailureException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("거절된 재청구를 반영하기 전에 재결제로 갱신된 구독은 연체로 되돌리지 않는다")
+    void declinedChargeAfterRepay_keepsRenewedSubscription() {
+        Long userId = expiredSubscriber("declined-late@example.com");
+        Long subscriptionId = (Long) subscription(userId).get("id");
+        subscribe(userId, basic); // 결제사가 거절을 돌려주는 동안 사용자가 직접 결제했다
+        Map<String, Object> before = subscription(userId);
+
+        recurringBillingService.finishCharge(
+                subscriptionId,
+                RecurringBillingService.ChargeOutcome.declined("CARD_DECLINED", "카드 거절"),
+                LocalDateTime.now());
+
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 차액 결제 이중 납부 =====
+
+    @Test
+    @DisplayName("차액 결제창을 같은 키로 다시 열면 첫 응답을 돌려주고 결제는 하나만 생긴다")
+    void prorationCheckoutReplaysFirstResponse() {
+        Long userId = subscriber("replay@example.com");
+
+        Map<String, Object> first = prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+        Map<String, Object> replayed = prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+
+        assertThat(replayed.get("providerSessionId")).isEqualTo(first.get("providerSessionId"));
+        assertThat(((Number) replayed.get("paymentId")).longValue()).isEqualTo(first.get("paymentId"));
+        assertThat(replayed.get("pg")).isEqualTo(first.get("pg"));
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("같은 키의 차액 결제 요청이 동시에 와도 결제는 하나만 생기고 둘 다 같은 응답을 받는다")
+    void concurrentProrationCheckoutWithSameKey_createsOnePayment() throws Exception {
+        Long userId = subscriber("replay-race@example.com");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<Map<String, Object>>> second = new AtomicReference<>();
+        willAnswer(
+                        invocation -> { // 첫 요청이 결제사에 사전 등록하는 동안 두 번째 요청이 온다
+                            if (second.get() == null) {
+                                second.set(pool.submit(() -> prorationPaymentService.createProrationCheckout(
+                                        userId, prorationRequest(KEY_1))));
+                                awaitLockWaitOrDone(second.get());
+                            }
+                            return null;
+                        })
+                .given(paymentGateway)
+                .prepare(any(), anyLong());
+        try {
+            Map<String, Object> first =
+                    prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+            assertThat(second.get().get(10, TimeUnit.SECONDS).get("providerSessionId"))
+                    .isEqualTo(first.get("providerSessionId"));
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("차액 결제 멱등키가 없거나 UUID 가 아니면 400, 다른 내용이면 422, 남의 키면 409 이고 결제를 만들지 않는다")
+    void prorationCheckoutRejectsUnusableKey() {
+        Long userId = subscriber("key-owner@example.com");
+        Long otherId = subscriber("key-other@example.com");
+        prorationPaymentService.createProrationCheckout(userId, prorationRequest(KEY_1));
+        ProrationPaymentRequestDto otherContent = prorationRequest(KEY_1);
+        otherContent.setPaymentService("toss");
+
+        assertThat(checkoutStatus(userId, prorationRequest(null))).isEqualTo(400);
+        assertThat(checkoutStatus(userId, prorationRequest("not-a-uuid"))).isEqualTo(400);
+        assertThat(checkoutStatus(userId, otherContent)).isEqualTo(422);
+        assertThat(checkoutStatus(otherId, prorationRequest(KEY_1))).isEqualTo(409);
+        assertThat(prorationPayments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("탭 두 개에서 차액을 두 번 내면 두 번째 차액은 전액 환불되고 구독은 그대로다")
+    void secondProrationPayment_isRefunded() {
+        Long userId = subscriber("two-tabs@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, first, "imp_1");
+        Map<String, Object> before = subscription(userId);
+        List<String> claimAtRefundCall = new ArrayList<>();
+        givenRefund(() -> claimAtRefundCall.add(refundClaimStatus(second)));
+
+        Map<String, Object> response = completeProration(userId, second, "imp_2");
+
+        assertThat(claimAtRefundCall).as("환불 호출 시점에 커밋돼 있는 시도 기록").containsExactly("CLAIMED");
+        verify(paymentGateway).issueRefund("imp_2", prorationAmount(second));
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(second)).isEqualTo("CONFIRMED");
+        assertThat(paymentStatus(first)).isEqualTo("SUCCEEDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(response.get("success")).isEqualTo(false);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+                .as("영수증 메일")
+                .isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PaymentGateway.RefundStatus.class,
+            names = {"NOT_REFUNDED", "REFUNDED"})
+    @DisplayName("이중 납부 환불의 결과를 모르면 대사가 끝까지 마무리하고, 구독은 그대로다")
+    void unsettledDuplicateRefund_isFinishedByReconciliation(PaymentGateway.RefundStatus actual) {
+        Long userId = subscriber("refund-timeout@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, first, "imp_1");
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+        completeProration(userId, second, "imp_2");
+        assertThat(paymentStatus(second)).as("재현 전제").isEqualTo("SUCCEEDED");
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        jdbcTemplate.update(
+                "UPDATE idempotency_keys SET created_at = ? WHERE status = 'CLAIMED'",
+                LocalDateTime.now().minusMinutes(11));
+
+        given(paymentGateway.findRefundStatus("imp_2")).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+        assertThat(refundClaimStatus(second)).as("판정 불가면 시도 기록을 유지한다").isEqualTo("CLAIMED");
+        assertThat(refunds).hasValue(0);
+
+        given(paymentGateway.findRefundStatus("imp_2")).willReturn(actual);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        assertThat(refunds).hasValue(actual == PaymentGateway.RefundStatus.NOT_REFUNDED ? 1 : 0);
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(second)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 결제 1건 환불 =====
+
+    /** 환불이 확정되는 경로. 아임포트는 환불을 cancelled 웹훅(CANCELED)으로도 알린다. */
+    enum RefundPath {
+        API,
+        REFUNDED_WEBHOOK,
+        CANCELED_WEBHOOK
+    }
+
+    private void refund(RefundPath path, Long paymentId) {
+        switch (path) {
+            case API -> paymentCommandService.confirmRefunded(paymentId, BASIC_PRICE, LocalDateTime.now());
+            case REFUNDED_WEBHOOK -> webhook(paymentId, PaymentStatus.REFUNDED);
+            case CANCELED_WEBHOOK -> webhook(paymentId, PaymentStatus.CANCELED);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("두 달을 결제하고 한 건을 환불하면 한 달만 줄고, 환불 통지가 경로마다 다시 와도 한 번만 줄어든다")
+    void refundingOneOfTwoPayments_deductsOnlyItsPeriod(RefundPath first) {
+        Long userId = subscriber("refund-one@example.com");
+        LocalDateTime oneMonth = endAt(userId);
+        checkoutPayment(userId, "SUCCEEDED");
+        subscribe(userId, basic);
+        Long second = checkoutPayment(userId, "SUCCEEDED");
+
+        refund(first, second);
+        for (RefundPath again : RefundPath.values()) {
+            refund(again, second);
+        }
+
+        Map<String, Object> sub = subscription(userId);
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+        assertThat(sub.get("status")).isEqualTo("ACTIVE");
+        assertThat(sub.get("auto_renew")).isEqualTo(true);
+        assertThat(sub.get("cancel_at_period_end")).isEqualTo(false);
+        // 말일 보정(1/31 + 1개월 = 2/28) 때문에 더했다 뺀 날짜는 최대 3일 이르다
+        assertThat(endAt(userId)).isBetween(oneMonth.minusDays(3), oneMonth);
+        assertThat(sub.get("next_billing_at")).isEqualTo(sub.get("end_at"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("남은 기간이 없는 환불은 구독을 즉시 해지한다")
+    void refundingOnlyPayment_cancelsImmediately(RefundPath path) {
+        Long userId = subscriber("refund-only@example.com");
+        Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+
+        refund(path, paymentId);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId).get("status")).isEqualTo("CANCELED");
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(false);
+    }
+
+    @ParameterizedTest
+    @EnumSource(RefundPath.class)
+    @DisplayName("재청구 결제를 환불하면 그 결제가 연장한 구독에서 그 기간만 줄어든다")
+    void refundingRebill_deductsFromBilledSubscription(RefundPath path) {
+        Long userId = expiredSubscriber("refund-rebill@example.com");
+        recurringBillingService.runRecurringBilling();
+        subscribe(userId, basic); // 재청구 한 달 + 직접 결제 한 달
+        LocalDateTime twoMonths = endAt(userId);
+
+        refund(path, rebillPayment(userId));
+
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("REFUNDED");
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(endAt(userId)).isEqualTo(twoMonths.minusMonths(1));
+    }
+
+    @Test
+    @DisplayName("환불 확정과 환불 웹훅이 겹쳐도 기간은 한 번만 줄어든다")
+    void concurrentRefundConfirmations_deductOnce() throws Exception {
+        Long userId = subscriber("refund-race@example.com");
+        subscribe(userId, basic);
+        subscribe(userId, basic);
+        LocalDateTime threeMonths = endAt(userId);
+        Long paymentId = checkoutPayment(userId, "SUCCEEDED");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                // 먼저 온 확정을 결제 행을 바꾼 뒤 구독 행 앞에 세워 두고, 그 사이에 두 번째 통지를 보낸다
+                jdbcTemplate.queryForList("SELECT id FROM subscriptions WHERE user_id = ? FOR UPDATE", userId);
+                Future<?> confirm = pool.submit(() -> refund(RefundPath.API, paymentId));
+                awaitLockWaiters(1);
+                Future<?> webhook = pool.submit(() -> refund(RefundPath.REFUNDED_WEBHOOK, paymentId));
+                awaitLockWaiters(2);
+                return List.of(confirm, webhook);
+            });
+            for (Future<?> each : running) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(endAt(userId)).isEqualTo(threeMonths.minusMonths(1));
+    }
+
+    @Test
+    @DisplayName("차액 결제를 환불하면 기간은 그대로 두고 올리기 전 플랜으로 되돌린다")
+    void refundingProration_revertsPlanOnly() {
+        Long userId = subscriber("refund-proration@example.com");
+        LocalDateTime before = endAt(userId);
+        Long paymentId = prorationCheckout(userId);
+        completeProration(userId, paymentId, "imp_1");
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(premium);
+
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(true);
+        assertThat(endAt(userId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("관리자 보정은 다른 결제로 낸 기간이 남은 구독과 차액만 환불된 구독을 해지하지 않는다")
+    void adminRepair_keepsSubscriptionStillPaidFor() {
+        Long partlyRefunded = subscriber("admin-partial@example.com");
+        checkoutPayment(partlyRefunded, "SUCCEEDED");
+        subscribe(partlyRefunded, basic);
+        refund(RefundPath.API, checkoutPayment(partlyRefunded, "SUCCEEDED"));
+        Long prorationRefunded = subscriber("admin-proration@example.com");
+        Long paymentId = prorationCheckout(prorationRefunded);
+        completeProration(prorationRefunded, paymentId, "imp_1");
+        paymentCommandService.confirmRefunded(paymentId, prorationAmount(paymentId), LocalDateTime.now());
+
+        assertThat(adminSubscriptionService.cancelSubscriptionsForRefundedPayments())
+                .isZero();
+
+        assertThat(subscription(partlyRefunded).get("status")).isEqualTo("ACTIVE");
+        assertThat(subscription(prorationRefunded).get("status")).isEqualTo("ACTIVE");
+    }
+
+    // ===== 만료 직후 재결제 =====
+
+    @Test
+    @DisplayName("만료됐지만 자동갱신이 켜진 구독을 재결제하면 새 행 대신 그 행을 결제한 플랜으로 지금부터 갱신한다")
+    void repayRightAfterExpiry_renewsSameRow() {
+        Long userId = expiredSubscriber("expired@example.com");
+
+        subscribe(userId, premium);
+
+        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+        recurringBillingService.runRecurringBilling();
+        assertThat(charges.get()).as("방금 결제한 기간의 추가 청구").isZero();
+    }
+
+    @Test
+    @DisplayName("해지 예약으로 끝난 구독을 재구독하면 자동갱신이 켜진 새 구독이 생긴다")
+    void resubscribeAfterScheduledCancellation_createsNewRow() {
+        Long userId = subscriber("canceled@example.com");
+        membershipCommandService.cancel(userId, null);
+        expire(userId);
+
+        subscribe(userId, basic);
+
+        assertThat(subscriptionRows(userId)).isEqualTo(2);
+        Map<String, Object> latest = jdbcTemplate.queryForMap(
+                "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY start_at DESC LIMIT 1", userId);
+        assertThat(latest.get("auto_renew")).isEqualTo(true);
+        assertThat(latest.get("cancel_at_period_end")).isEqualTo(false);
+    }
+
+    // ===== 픽스처와 측정 =====
+
+    /** 기본 플랜을 구독했고 방금 만료돼 다음 배치의 청구 대상이 된 사용자 */
+    private Long expiredSubscriber(String email) {
+        Long userId = subscriber(email);
+        expire(userId);
+        return userId;
+    }
+
+    private void expire(Long userId) {
+        jdbcTemplate.update(
+                """
+                UPDATE subscriptions
+                   SET start_at = start_at - interval '1 month' - interval '1 day',
+                       end_at = end_at - interval '1 month' - interval '1 day',
+                       next_billing_at = next_billing_at - interval '1 month' - interval '1 day'
+                 WHERE user_id = ?
+                """,
+                userId);
+    }
+
+    /** 결제수단이 있고 기본 플랜을 1개월 구독 중인 사용자 */
+    private Long subscriber(String email) {
+        User user = userRepository.save(User.createLocalUser(email, "encoded", "테스터"));
+        PaymentMethod method = PaymentMethod.createPaymentMethod(
+                user, PaymentProvider.IMPORT, PaymentMethodType.KAKAO_PAY, "cuid_" + email);
+        method.applyListingOptions(true, 1, null);
+        paymentMethodRepository.save(method);
+        subscribe(user.getId(), basic);
+        return user.getId();
+    }
+
+    /** 앞 순서의 행을 쥔 채 path 를 부르고, path 가 기다리는 동안 구독 행을 바로 잠글 수 있는지 본다. */
+    private void assertSubscriptionFreeWhileWaitingFor(String lockSql, Long userId, Runnable path) throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList(lockSql);
+                Future<?> started = pool.submit(path);
+                awaitLockWaitOrDone(started);
+                assertThat(started.isDone()).as("앞 순서의 행을 기다려야 한다").isFalse();
+                jdbcTemplate.queryForList("SELECT id FROM subscriptions WHERE user_id = ? FOR UPDATE NOWAIT", userId);
+                return started;
+            });
+            running.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** 다른 스레드의 트랜잭션이 행 락을 기다리기 시작했거나 끝날 때까지 기다린다. */
+    private void awaitLockWaitOrDone(Future<?> other) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!other.isDone()) {
+            Integer waiting = observer()
+                    .queryForObject(
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'", Integer.class);
+            if (waiting != null && waiting > 0) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("락 대기도 종료도 관측되지 않았다");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+    }
+
+    /** 행 락을 기다리는 세션이 count 개가 될 때까지 기다린다. */
+    private void awaitLockWaiters(int count) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4); // 서비스의 락 대기 상한(5초)보다 짧아야 한다
+        while (observer()
+                        .queryForObject(
+                                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'", Integer.class)
+                < count) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("락 대기 " + count + "건이 관측되지 않았다");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+    }
+
+    /**
+     * 락 관측용 별도 커넥션. 호출 스레드의 트랜잭션을 쓰지 않는다
+     * (pg_stat_activity 는 트랜잭션 안에서 처음 읽은 스냅샷을 계속 돌려준다).
+     */
+    private JdbcTemplate observer() {
+        return new JdbcTemplate(
+                new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
+    }
+
+    private void scheduleDowngrade(Long userId) {
+        MembershipPlanChangeRequestDto request = new MembershipPlanChangeRequestDto();
+        request.setNewPlanCode(basic);
+        membershipCommandService.changePlan(userId, request);
+    }
+
+    /** 프리미엄으로 올리는 차액 결제창을 연다(PENDING 결제가 생긴다) */
+    private Long prorationCheckout(Long userId) {
+        return prorationCheckout(userId, KEY_1);
+    }
+
+    private Long prorationCheckout(Long userId, String key) {
+        return (Long) prorationPaymentService
+                .createProrationCheckout(userId, prorationRequest(key))
+                .get("paymentId");
+    }
+
+    private ProrationPaymentRequestDto prorationRequest(String key) {
+        ProrationPaymentRequestDto request = new ProrationPaymentRequestDto();
+        request.setPlanCode(premium);
+        request.setIdempotencyKey(key);
+        return request;
+    }
+
+    private int checkoutStatus(Long userId, ProrationPaymentRequestDto request) {
+        Throwable thrown = catchThrowable(() -> prorationPaymentService.createProrationCheckout(userId, request));
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        return ((ResponseStatusException) thrown).getStatusCode().value();
+    }
+
+    /** 결제창에서 결제를 마친 뒤의 확정 호출(결제사 재검증은 통과한다) */
+    private Map<String, Object> completeProration(Long userId, Long paymentId, String impUid) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        return prorationPaymentService.completeProrationPayment(userId, paymentId, impUid);
+    }
+
+    /** 결제사가 환불을 접수하는 동안 action 을 실행한다 */
+    private void givenRefund(Runnable action) {
+        willAnswer(invocation -> {
+                    action.run();
+                    return new PaymentGateway.RefundResult();
+                })
+                .given(paymentGateway)
+                .issueRefund(any(), anyLong());
+    }
+
+    private String refundClaimStatus(Long paymentId) {
+        return observer()
+                .queryForObject(
+                        "SELECT status FROM idempotency_keys WHERE key_value = ?",
+                        String.class,
+                        "payment.refund:" + paymentId);
+    }
+
+    private Integer prorationPayments() {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM payments WHERE provider_session_id LIKE 'proration_%'", Integer.class);
+    }
+
+    private long prorationAmount(Long paymentId) {
+        return jdbcTemplate.queryForObject("SELECT price_amount FROM payments WHERE id = ?", Long.class, paymentId);
+    }
+
+    /** 기본 플랜 체크아웃 결제 행 */
+    private Long checkoutPayment(Long userId, String status) {
+        return jdbcTemplate.queryForObject(
+                """
+                INSERT INTO payments (user_id, plan_id, provider, provider_session_id, provider_payment_id,
+                                      price_amount, price_currency, status, paid_at, created_at, updated_at)
+                VALUES (?, (SELECT id FROM plans WHERE code = ?), 'IMPORT', 'order_' || nextval('payments_id_seq'),
+                        'imp_1', ?, 'KRW', ?, ?, ?, ?)
+                RETURNING id
+                """,
+                Long.class,
+                userId,
+                basic,
+                BASIC_PRICE,
+                status,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                LocalDateTime.now());
+    }
+
+    private void subscribe(Long userId, String planCode) {
+        MembershipSubscribeRequestDto dto = new MembershipSubscribeRequestDto();
+        dto.planCode = planCode;
+        membershipCommandService.subscribe(userId, dto);
+    }
+
+    /** 결제사가 청구를 승인한다. duringCall 은 결제사가 처리하는 동안(응답이 돌아오기 전에) 일어나는 일이다. */
+    private void givenCharge(Runnable duringCall) {
+        // given(mock.호출()) 형태로 다시 스텁하면 앞선 스텁이 한 번 실행돼 charges 가 오른다
+        willAnswer(inv -> {
+                    charges.incrementAndGet();
+                    duringCall.run();
+                    PaymentGateway.ChargeResult result = new PaymentGateway.ChargeResult();
+                    result.providerPaymentId = "imp_1";
+                    result.paidAt = LocalDateTime.now();
+                    return result;
+                })
+                .given(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
+    }
+
+    private void givenChargeTimesOut() {
+        willAnswer(inv -> {
+                    charges.incrementAndGet();
+                    throw new PaymentGateway.ChargeException(
+                            PaymentGateway.FailureType.AMBIGUOUS, "NO_RESPONSE", "응답 없음");
+                })
+                .given(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
+    }
+
+    /** 선재검증을 통과한 웹훅이 상태에 반영되는 지점을 그대로 부른다 */
+    private void webhook(Long paymentId, PaymentStatus status) {
+        PaymentWebhookEventDto event = new PaymentWebhookEventDto();
+        event.eventId = "evt_" + paymentId + "_" + status;
+        event.providerPaymentId = "imp_1";
+        event.status = status;
+        event.occurredAt = LocalDateTime.now();
+        paymentCommandService.applyWebhookEvent(paymentId, event);
+    }
+
+    private Long rebillPayment(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT max(id) FROM payments WHERE user_id = ? AND provider_session_id LIKE 'rebill_%'",
+                Long.class, userId);
+    }
+
+    private String paymentStatus(Long paymentId) {
+        return jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?", String.class, paymentId);
+    }
+
+    /** 사용자의 유일한 구독 행. 행이 둘 이상이면 예외로 실패한다. */
+    private Map<String, Object> subscription(Long userId) {
+        return jdbcTemplate.queryForMap("SELECT * FROM subscriptions WHERE user_id = ?", userId);
+    }
+
+    private int subscriptionRows(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM subscriptions WHERE user_id = ?", Integer.class, userId);
+    }
+
+    private String planCode(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT p.code FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = ?",
+                String.class,
+                userId);
+    }
+
+    private LocalDateTime endAt(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT max(end_at) FROM subscriptions WHERE user_id = ?", LocalDateTime.class, userId);
+    }
+
+    private void assertRenewedExactlyOnce(Long userId) {
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
+        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(endAt(userId))
+                .as("지금부터 1개월")
+                .isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+}

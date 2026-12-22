@@ -218,11 +218,11 @@ class MembershipSubscriptionRepositoryTest {
     }
 
     /**
-     * findAllByUserAndStatusIn 은 탈퇴 시 정리 대상을 고르는 쿼리다. 최신 한 건이 아니라 전부를 돌려줘야 한다.
+     * findAllByUserAndStatusInForUpdate 는 탈퇴 시 정리 대상을 고르는 쿼리다. 최신 한 건이 아니라 전부를 돌려줘야 한다.
      * 한 건이라도 남으면 autoRenew=true 인 채로 살아남아, 정기결제 배치가 익명화된 계정에 계속 청구한다.
      */
     @Test
-    @DisplayName("findAllByUserAndStatusIn 은 겹치는 ACTIVE 와 PAST_DUE 를 모두 반환한다 - 한 건만 끊으면 청구가 남는다")
+    @DisplayName("findAllByUserAndStatusInForUpdate 는 겹치는 ACTIVE 와 PAST_DUE 를 모두 반환한다 - 한 건만 끊으면 청구가 남는다")
     void findsEverySubscriptionInGivenStatuses() {
         User user = persistUser("overlap@example.com");
         MembershipPlan plan = persistPlan("Overlap");
@@ -234,7 +234,7 @@ class MembershipSubscriptionRepositoryTest {
         MembershipSubscription pastDue = persistSubscription(
                 user, plan, NOW.minusDays(30), NOW.minusDays(1), MembershipSubscriptionStatus.PAST_DUE);
 
-        List<MembershipSubscription> found = subscriptionRepository.findAllByUserAndStatusIn(
+        List<MembershipSubscription> found = subscriptionRepository.findAllByUserAndStatusInForUpdate(
                 user.getId(), List.of(MembershipSubscriptionStatus.ACTIVE, MembershipSubscriptionStatus.PAST_DUE));
 
         // 만료된 PAST_DUE 도 포함돼야 한다. 던닝 재시도는 endAt 이 지났는지와 무관하게 돈다
@@ -242,7 +242,7 @@ class MembershipSubscriptionRepositoryTest {
     }
 
     @Test
-    @DisplayName("findAllByUserAndStatusIn 은 요청한 상태가 아니거나 다른 사용자의 구독은 제외한다")
+    @DisplayName("findAllByUserAndStatusInForUpdate 는 요청한 상태가 아니거나 다른 사용자의 구독은 제외한다")
     void excludesOtherStatusesAndUsers() {
         User user = persistUser("target@example.com");
         User other = persistUser("bystander@example.com");
@@ -253,7 +253,7 @@ class MembershipSubscriptionRepositoryTest {
         persistSubscription(user, plan, NOW.minusDays(20), NOW.plusDays(10), MembershipSubscriptionStatus.CANCELED);
         persistSubscription(other, plan, NOW.minusDays(5), NOW.plusDays(25), MembershipSubscriptionStatus.ACTIVE);
 
-        List<MembershipSubscription> found = subscriptionRepository.findAllByUserAndStatusIn(
+        List<MembershipSubscription> found = subscriptionRepository.findAllByUserAndStatusInForUpdate(
                 user.getId(), List.of(MembershipSubscriptionStatus.ACTIVE, MembershipSubscriptionStatus.PAST_DUE));
 
         assertThat(found).containsExactly(active);

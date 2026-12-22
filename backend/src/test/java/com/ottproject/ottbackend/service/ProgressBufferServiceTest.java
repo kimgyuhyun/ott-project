@@ -1,9 +1,14 @@
 package com.ottproject.ottbackend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willReturn;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.ottproject.ottbackend.dto.EpisodeProgressFlushDto;
@@ -20,6 +25,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
@@ -120,5 +127,63 @@ class ProgressBufferServiceTest {
 
         verify(redisTemplate, never()).rename(BUFFER_KEY, FLUSHING_KEY);
         verify(progressQueryMapper).upsertProgressBatch(org.mockito.ArgumentMatchers.anyList());
+    }
+
+    /** DB 장애를 행 단위 재시도로 받으면 행마다 커넥션을 기다린 뒤 전부 버리고 스냅샷까지 지운다. */
+    @Test
+    @DisplayName("DB 장애면 한 번만 시도하고 스냅샷을 남긴다 - 다음 주기가 같은 스냅샷을 반영한다")
+    void flushKeepsSnapshotWhenDatabaseIsDown() {
+        given(redisTemplate.hasKey(FLUSHING_KEY)).willReturn(true);
+        given(hashOps.entries(FLUSHING_KEY))
+                .willReturn(Map.of("1:10", "500:1400:1700000000000", "2:20", "10:100:1700000000000"));
+        willThrow(new DataAccessResourceFailureException("connection refused"))
+                .given(progressQueryMapper)
+                .upsertProgressBatch(anyList());
+
+        service.flush();
+
+        verify(progressQueryMapper, times(1)).upsertProgressBatch(anyList());
+        verify(redisTemplate, never()).delete(FLUSHING_KEY);
+
+        willReturn(2).given(progressQueryMapper).upsertProgressBatch(anyList()); // DB 복구
+        service.flush();
+
+        verify(progressQueryMapper, times(2)).upsertProgressBatch(argThat(rows -> rows.size() == 2));
+        verify(redisTemplate).delete(FLUSHING_KEY);
+    }
+
+    @Test
+    @DisplayName("행 단위 재시도 중에 DB 가 끊기면 남은 행을 버리지 않고 중단한다")
+    void flushKeepsSnapshotWhenDatabaseGoesDownDuringRowRetry() {
+        given(redisTemplate.hasKey(FLUSHING_KEY)).willReturn(true);
+        given(hashOps.entries(FLUSHING_KEY))
+                .willReturn(Map.of("1:10", "500:1400:1700000000000", "2:20", "10:100:1700000000000"));
+        willThrow(new DataIntegrityViolationException("fk"), new DataAccessResourceFailureException("refused"))
+                .given(progressQueryMapper)
+                .upsertProgressBatch(anyList());
+
+        service.flush();
+
+        verify(progressQueryMapper, times(2)).upsertProgressBatch(anyList());
+        verify(redisTemplate, never()).delete(FLUSHING_KEY);
+    }
+
+    @Test
+    @DisplayName("외래 키를 위반한 행만 버리고 나머지는 반영한 뒤 스냅샷을 지운다")
+    void flushDropsOnlyInvalidRow() {
+        given(redisTemplate.hasKey(FLUSHING_KEY)).willReturn(true);
+        given(hashOps.entries(FLUSHING_KEY))
+                .willReturn(Map.of("1:10", "500:1400:1700000000000", "2:20", "10:100:1700000000000"));
+        willThrow(new DataIntegrityViolationException("fk"))
+                .given(progressQueryMapper)
+                .upsertProgressBatch(argThat(rows -> rows != null
+                        && rows.stream().anyMatch(r -> r.getUserId().equals(2L))));
+
+        service.flush();
+
+        verify(progressQueryMapper)
+                .upsertProgressBatch(argThat(
+                        rows -> rows.size() == 1 && rows.get(0).getUserId().equals(1L)));
+        verify(redisTemplate).delete(FLUSHING_KEY);
     }
 }

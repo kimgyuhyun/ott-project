@@ -78,17 +78,7 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
         String merchantUid = "order_" + System.currentTimeMillis(); // 고유 주문번호
         // NOTE: prepare-only: 서버는 /payments/prepare로 금액을 고정만 합니다. 실제 결제창 호출은 프론트 JS SDK가 수행합니다.
         // dev 환경에서 payments.test-amount가 설정되면 PaymentCommandService에서 전달된 amount(예: 1원)로 prepare합니다.
-        String prepareBody = String.format("{\"merchant_uid\":\"%s\",\"amount\":%d}", merchantUid, amount); // 준비 바디
-        callWithToken(
-                token -> { // 금액을 고정하는 상태 변경이라 401 재시도 대상이 아니다
-                    HttpHeaders h = bearer(token); // 인증 헤더
-                    h.setContentType(MediaType.APPLICATION_JSON); // JSON 바디
-                    return rest.exchange(
-                            apiBase + "/payments/prepare",
-                            HttpMethod.POST,
-                            new HttpEntity<>(prepareBody, h),
-                            String.class); // 결제 준비 등록
-                });
+        prepare(merchantUid, amount); // 결제 준비 등록
 
         CheckoutSession session = new CheckoutSession(); // 반환 객체 생성
         session.sessionId = merchantUid; // 세션 ID
@@ -104,7 +94,7 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
     @Override
     public void prepare(String merchantUid, long amount) {
         String prepareBody = String.format("{\"merchant_uid\":\"%s\",\"amount\":%d}", merchantUid, amount); // 준비 바디
-        callWithToken(
+        ResponseEntity<java.util.Map> response = callWithToken(
                 token -> { // 금액을 고정하는 상태 변경이라 401 재시도 대상이 아니다
                     HttpHeaders h = bearer(token); // 인증 헤더
                     h.setContentType(MediaType.APPLICATION_JSON); // JSON 바디
@@ -112,14 +102,15 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
                             apiBase + "/payments/prepare",
                             HttpMethod.POST,
                             new HttpEntity<>(prepareBody, h),
-                            String.class); // 결제 준비 등록
+                            java.util.Map.class); // 결제 준비 등록
                 });
+        requireAccepted(response, "사전등록");
     }
 
     @Override // 인터페이스 구현
     public RefundResult issueRefund(String providerPaymentId, long amount) { // 환불 실행
         String body = String.format("{\"imp_uid\":\"%s\",\"amount\":%d}", providerPaymentId, amount); // 환불 바디
-        callWithToken(
+        ResponseEntity<java.util.Map> response = callWithToken(
                 token -> { // 환불 실행이라 401 재시도 대상이 아니다 - 다시 부르면 두 번 나갈 수 있다
                     HttpHeaders h = bearer(token); // 인증 헤더
                     h.setContentType(MediaType.APPLICATION_JSON); // JSON 바디
@@ -129,6 +120,7 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
                             new HttpEntity<>(body, h),
                             java.util.Map.class); // 호출
                 });
+        requireAccepted(response, "환불");
 
         RefundResult result = new RefundResult(); // 결과
         result.providerRefundId = providerPaymentId; // 결제 imp_uid 사용
@@ -591,6 +583,22 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
                 invalidateAccessToken();
             }
             throw e;
+        }
+    }
+
+    /**
+     * 아임포트가 요청을 받아들였는지 본문의 code 로 판정한다. 거절이면 예외를 던진다.
+     *
+     * 아임포트는 논리적 실패(이미 취소된 거래, 취소 한도 초과 등)도 HTTP 200 + code != 0 으로 응답한다.
+     * 상태 코드만 보면 거절된 환불이 REFUNDED 로 확정되고, 금액이 고정되지 않은 채 결제창이 열린다.
+     * 메시지는 응답과 로그로 나가므로 결제 식별자를 넣지 않는다.
+     */
+    private void requireAccepted(ResponseEntity<java.util.Map> response, String action) {
+        java.util.Map<?, ?> body = response.getBody();
+        Object code = body == null ? null : body.get("code");
+        if (!(code instanceof Number number) || number.intValue() != 0) {
+            throw new IllegalStateException("아임포트 " + action + " 거절 - code: " + code + ", message: "
+                    + (body == null ? null : body.get("message")));
         }
     }
 

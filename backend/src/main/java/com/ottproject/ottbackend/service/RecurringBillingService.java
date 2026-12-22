@@ -1,5 +1,6 @@
 package com.ottproject.ottbackend.service;
 
+import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Money;
 import com.ottproject.ottbackend.entity.Payment;
@@ -10,6 +11,7 @@ import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
@@ -57,6 +59,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     private final MembershipSubscriptionRepository subscriptionRepository; // 구독 리포지토리
     private final PaymentMethodRepository paymentMethodRepository; // 결제수단 리포지토리
     private final PaymentRepository paymentRepository; // 결제 리포지토리
+    private final UserRepository userRepository; // 락 대기 상한 설정용
     private final PaymentGateway paymentGateway; // 결제 게이트웨이 추상화
     private final MembershipNotificationService notificationService; // 알림 메일 서비스
     private final MembershipSubscriptionQueryMapper membershipSubscriptionQueryMapper; // MyBatis 구독 조회 매퍼
@@ -243,11 +246,25 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     /**
      * 청구 3단계 — 청구 결과를 구독 상태에 반영한다(재시도·스윕 공통).
      * - 미확정/중복이면 구독 행을 읽을 필요조차 없다(상태를 건드리면 안 되는 케이스).
+     * - 승인이면 결제 행을 먼저 잠그고, PENDING 을 SUCCEEDED 로 바꾸는 쪽만 구독을 연장한다. paid 웹훅이나 대사가
+     *   이 결과 저장보다 먼저 같은 결제를 확정할 수 있고, 그때 여기서 또 연장하면 결제 1건에 두 달이 늘어난다.
      */
     @Transactional
     public void finishCharge(Long subscriptionId, ChargeOutcome outcome, LocalDateTime now) {
         if (outcome.result() == ChargeOutcome.Result.AMBIGUOUS || outcome.result() == ChargeOutcome.Result.DUPLICATE) {
             return; // 아래 applyChargeOutcome 주석 참고
+        }
+        Payment payment = null;
+        if (outcome.result() == ChargeOutcome.Result.CHARGED) {
+            userRepository.limitLockWait("5s"); // 결제 행 대기 상한. 구독 행은 NOWAIT 이라 기다리지 않는다
+            payment = paymentRepository.findByIdForUpdate(outcome.paymentId()).orElse(null);
+            if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
+                log.info(
+                        "재청구 결과 반영 생략(다른 경로가 먼저 확정) - subscriptionId: {}, paymentId: {}",
+                        subscriptionId,
+                        outcome.paymentId());
+                return;
+            }
         }
         MembershipSubscription sub =
                 subscriptionRepository.findByIdForUpdate(subscriptionId).orElse(null);
@@ -255,7 +272,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             log.warn("재청구 결과 반영 대상 구독 없음 - subscriptionId: {}", subscriptionId);
             return;
         }
-        applyChargeOutcome(sub, outcome, now);
+        applyChargeOutcome(sub, payment, outcome, now);
     }
 
     /**
@@ -266,7 +283,14 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      *   채워져 있고, 영속 상태가 아니라 상태를 바꿔도 저장되지 않는다.
      */
     private void billSubscription(Long subscriptionId, LocalDateTime now) {
-        ChargePlan plan = self.prepareSweep(subscriptionId); // 1단계: 조회 + 계획 (짧은 트랜잭션)
+        ChargePlan plan;
+        try {
+            plan = self.prepareSweep(subscriptionId); // 1단계: 락 + 조회 + 계획 (짧은 트랜잭션)
+        } catch (PessimisticLockingFailureException e) { // NOWAIT: 해지·재결제·재시도가 같은 구독을 처리 중
+            // 실패가 아니라 경합이다. 실패로 세면 경보가 오탐이 되므로 넘기고, 아직 청구 대상이면 다음 주기가 다시 뽑는다.
+            log.info("스윕 청구 경합 skip(다른 트랜잭션이 처리 중) - subscriptionId: {}", subscriptionId);
+            return;
+        }
         if (plan == null) { // 다시 조회한 구독은 청구 대상이 아님
             return; // 다음 구독 처리
         }
@@ -275,15 +299,15 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     }
 
     /**
-     * 스윕 1단계 — 구독을 JPA 로 읽어 청구 계획을 만든다.
-     * - 락을 잡지 않는다. 재시도 경로와는 nextBillingAt(+3일)으로 시간 분리돼 있고, 그래도 겹치면
-     *   결정적 merchant_uid 의 유니크 제약이 두 번째 청구를 삽입 단계에서 떨어뜨린다.
+     * 스윕 1단계 — 구독 행을 잠그고 최신 상태로 다시 판정해 청구 계획을 만든다.
+     * - 락(NOWAIT)은 이 트랜잭션 안에서만 쥔다. 다른 경로가 갱신·해지하는 중인 구독을 커밋 전의 옛 상태로 읽어
+     *   청구하지 않기 위해서다. 재시도 경로와 겹친 중복 청구는 결정적 merchant_uid 의 유니크 제약이 막는다.
      * @return 청구 계획, 청구하면 안 되는 상태면 null
      */
     @Transactional
     public ChargePlan prepareSweep(Long subscriptionId) {
         MembershipSubscription sub =
-                subscriptionRepository.findById(subscriptionId).orElse(null);
+                subscriptionRepository.findByIdForUpdate(subscriptionId).orElse(null);
         if (sub == null) { // 조회 시점 이후에 삭제됨
             log.warn("청구 대상 구독 없음 - subscriptionId: {}", subscriptionId);
             return null;
@@ -292,6 +316,12 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         if ((status != MembershipSubscriptionStatus.ACTIVE && status != MembershipSubscriptionStatus.PAST_DUE)
                 || !sub.isAutoRenew()
                 || sub.isCancelAtPeriodEnd()) {
+            return null;
+        }
+        // 대상 목록은 배치 시작 때 한 번 뽑는다. 앞 구독들을 청구하는 동안 재결제나 MQ 재시도가 이 구독을 갱신했으면
+        // 다음 청구일이 미래로 옮겨져 있다. 여기서 다시 보지 않으면 방금 낸 기간을 새 merchant_uid 로 또 청구한다.
+        if (sub.getNextBillingAt() == null || sub.getNextBillingAt().isAfter(LocalDateTime.now())) {
+            log.info("청구일이 아직 도래하지 않아 건너뜀 - subscriptionId: {}", subscriptionId);
             return null;
         }
         ChargePlan plan = planFor(sub);
@@ -354,15 +384,15 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 paymentId = attemptRecorder.openAttempt(
                         plan.userId(), plan.planId(), method.getId(), merchantUid, new Money(plan.amount(), currency));
             } catch (DataIntegrityViolationException dup) {
-                if (attemptRecorder.isAlreadyDeclined(merchantUid)) {
-                    // 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊긴 것이다(재배달/스윕 재진입).
-                    // 여기서 중단하면 폴백이 영원히 이 수단에서 막혀 구독이 고착된다.
+                if (attemptRecorder.isClosedWithoutPayment(merchantUid)) {
+                    // 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊겼거나(재배달/스윕 재진입), 응답을 못 받은 시도를
+                    // 대사가 미결제로 닫은 것이다. 여기서 중단하면 폴백이 영원히 이 수단에서 막혀 구독이 고착된다.
                     log.info(
-                            "이미 거절된 결제수단 건너뜀 - subscriptionId: {}, merchantUid: {}",
+                            "결제되지 않은 채 끝난 시도 건너뜀 - subscriptionId: {}, merchantUid: {}",
                             plan.subscriptionId(),
                             merchantUid);
-                    lastErrorCode = "ALREADY_DECLINED";
-                    lastErrorMessage = "이전 실행에서 거절된 결제수단";
+                    lastErrorCode = "ALREADY_CLOSED";
+                    lastErrorMessage = "이전 실행에서 결제되지 않은 채 끝난 시도";
                     continue;
                 }
                 // 같은 시도가 지금 진행 중이거나 이미 청구됐다 = 중복 배달. 멈추지 않으면 그게 이중 청구다.
@@ -418,8 +448,11 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      *   3회 소진 시 해지+메일. 발행과 메일은 커밋 뒤에 나가고, 발행이 실패하면 스윕이 +3일에 이어받는다.
      * - 미확정/중복: 아무것도 바꾸지 않는다. retryCount 를 올리면 다음 시도가 새 merchant_uid 로
      *   또 청구돼 이중 청구가 되고, 상태를 바꾸면 대사가 확정할 때 기준이 흔들린다.
+     *
+     * @param payment 잠근 PENDING 결제. 성공일 때만 쓰며 그 밖에는 null 이다
      */
-    private void applyChargeOutcome(MembershipSubscription sub, ChargeOutcome outcome, LocalDateTime now) {
+    private void applyChargeOutcome(
+            MembershipSubscription sub, Payment payment, ChargeOutcome outcome, LocalDateTime now) {
         switch (outcome.result()) {
             case AMBIGUOUS, DUPLICATE -> {
                 return;
@@ -427,18 +460,19 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             case CHARGED -> {
                 // 결제 확정과 구독 연장을 같은 트랜잭션에서 끝낸다. 중간에 죽으면 결제는 PENDING 으로 남고
                 // 대사 배치가 reconcileRebillPayment 로 둘 다 마무리한다.
-                paymentRepository.findById(outcome.paymentId()).ifPresent(payment -> {
-                    if (payment.getStatus() == PaymentStatus.PENDING) {
-                        payment.markAsSucceeded(outcome.providerPaymentId(), outcome.paidAt());
-                        payment.attachReceipt(outcome.receiptUrl());
-                        paymentRepository.save(payment);
-                    }
-                });
+                payment.markAsSucceeded(outcome.providerPaymentId(), outcome.paidAt());
+                payment.attachReceipt(outcome.receiptUrl());
+                paymentRepository.save(payment);
                 extendAfterSuccess(sub, now);
             }
             case DECLINED -> {
                 if (!sub.isAutoRenew()) {
                     return; // 청구 시도 이후 해지된 구독에는 재시도를 예약하지 않는다.
+                }
+                if (sub.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                        && sub.getNextBillingAt() != null
+                        && sub.getNextBillingAt().isAfter(now)) {
+                    return; // 청구하는 동안 재결제로 갱신됐다. 지난 주기의 거절로 방금 낸 구독을 연체로 되돌리지 않는다.
                 }
                 // 연체 전환 + 실패 기록 + 재시도 카운트 증가를 한 번에(엔티티가 짝을 보장)
                 int nextRetry = sub.recordDeclinedCharge(now, outcome.lastErrorCode(), outcome.lastErrorMessage());
@@ -460,7 +494,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     }
 
     /**
-     * 청구 성공 후 구독 연장/복구 (정상 경로와 대사 확정 경로 공통)
+     * 청구 성공 후 구독 연장/복구 (정상 경로와 웹훅·대사 확정 경로 공통)
      */
     private void extendAfterSuccess(MembershipSubscription sub, LocalDateTime now) {
         boolean renewalDisabled = !sub.isAutoRenew();
@@ -470,6 +504,50 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         if (renewalDisabled) {
             sub.scheduleCancellationAtPeriodEnd();
         }
+    }
+
+    /**
+     * 재청구 결제의 웹훅 반영 — 그 결제가 가리키는 구독에만 반영한다.
+     * - 체크아웃용 웹훅 처리를 태우면 안 되는 이유는 아래 reconcileRebillPayment 와 같다(새 구독이 생긴다).
+     * - paid: 아직 확정되지 않았으면 확정하고 원래 구독을 연장한다. 결과 불명으로 남아 있다가 대사가 CANCELED 로
+     *   닫은 뒤 도착해도 돈은 나갔으므로 확정한다.
+     * - failed/cancelled: PENDING 인 결제만 닫는다. 연체 전환과 재시도는 청구 결과를 받은 배치가 판단하므로
+     *   구독은 건드리지 않는다. 사용자가 그사이 직접 결제해 유효해진 구독을 연체로 되돌리지 않기 위해서다.
+     *
+     * 호출자는 payments 행을 잠근 채로 들어와야 한다. 구독 락(NOWAIT) 경합에서 지면 전체가 롤백되고 결제가 PENDING 으로
+     * 남아 대사가 마무리한다.
+     */
+    @Transactional
+    public void applyRebillWebhook(Payment payment, PaymentWebhookEventDto event, LocalDateTime occurredAt) {
+        if (event.status == PaymentStatus.SUCCEEDED) {
+            if (payment.getStatus() == PaymentStatus.SUCCEEDED || payment.getStatus() == PaymentStatus.REFUNDED) {
+                return; // 배치나 대사가 먼저 확정했다
+            }
+            payment.applyGatewaySuccess(event.providerPaymentId, event.receiptUrl, occurredAt);
+            paymentRepository.save(payment);
+            extendBilledSubscription(payment, LocalDateTime.now());
+            log.info("웹훅으로 재청구 확정 - paymentId: {}", payment.getId());
+            return;
+        }
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            return;
+        }
+        if (event.status == PaymentStatus.FAILED) {
+            payment.markAsFailed(occurredAt);
+        } else {
+            payment.applyGatewayCancellation(occurredAt);
+        }
+        paymentRepository.save(payment);
+    }
+
+    /** 재청구 결제가 청구한 구독을 잠그고 연장한다. */
+    private void extendBilledSubscription(Payment payment, LocalDateTime now) {
+        Long subscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
+        if (subscriptionId == null) {
+            log.error("재청구 확정 - merchant_uid 에서 구독 ID 추출 실패, 구독 연장 누락: {}", payment.getProviderSessionId());
+            return;
+        }
+        subscriptionRepository.findByIdForUpdate(subscriptionId).ifPresent(sub -> extendAfterSuccess(sub, now));
     }
 
     /**
@@ -492,8 +570,6 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         if (payment.getStatus() != PaymentStatus.PENDING) {
             return ReconcileOutcome.UNSETTLED; // 이미 정리됨
         }
-        Long subscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
-
         switch (r.status) {
             case PAID:
                 long expected = (payment.getPrice() != null ? payment.getPrice().getAmount() : 0L); // 서버 확정 금액
@@ -510,12 +586,8 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                     payment.attachReceipt(r.receiptUrl);
                 }
                 paymentRepository.save(payment);
-                if (subscriptionId == null) {
-                    log.error("재청구 대사 - merchant_uid 에서 구독 ID 추출 실패, 구독 연장 누락: {}", payment.getProviderSessionId());
-                    return ReconcileOutcome.SETTLED; // 결제는 확정됐으므로 대사 대상에서는 빠진다
-                }
-                subscriptionRepository.findByIdForUpdate(subscriptionId).ifPresent(sub -> extendAfterSuccess(sub, now));
-                log.info("대사로 재청구 확정 - paymentId: {}, subscriptionId: {}", payment.getId(), subscriptionId);
+                extendBilledSubscription(payment, now); // 구독 ID 를 못 뽑아도 결제는 확정됐으므로 대사 대상에서는 빠진다
+                log.info("대사로 재청구 확정 - paymentId: {}", payment.getId());
                 return ReconcileOutcome.SETTLED;
             case FAILED:
                 payment.markAsFailed(now);
@@ -591,11 +663,23 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      */
     @Transactional
     public MembershipSubscription applyScheduledPlanChange(Long subscriptionId) {
+        // 구독 행을 먼저 잠그고, 같은 트랜잭션에서 연관(사용자·새 플랜)까지 채운 같은 엔티티를 받는다
+        userRepository.limitLockWait("5s");
+        subscriptionRepository.findByIdForUpdateWaiting(subscriptionId);
         MembershipSubscription sub = subscriptionRepository
                 .findWithUserAndNextPlanById(subscriptionId)
                 .orElse(null);
         if (sub == null) { // 대상 조회 이후에 삭제됐거나 다른 경로가 예약을 이미 적용했다
             log.warn("플랜 변경 대상 구독 없음 - subscriptionId: {}", subscriptionId);
+            return null;
+        }
+        // 대상 목록을 뽑은 뒤 해지됐거나 재결제로 다음 청구일이 옮겨졌으면 아직 적용할 때가 아니다(매퍼 조건과 같다).
+        if ((sub.getStatus() != MembershipSubscriptionStatus.ACTIVE
+                        && sub.getStatus() != MembershipSubscriptionStatus.PAST_DUE)
+                || !sub.isAutoRenew()
+                || sub.isCancelAtPeriodEnd()
+                || sub.getNextBillingAt() == null
+                || sub.getNextBillingAt().isAfter(LocalDateTime.now())) {
             return null;
         }
         // 교체와 예약 해제를 함께 한다 — 예약이 남으면 다음 배치가 또 적용한다.

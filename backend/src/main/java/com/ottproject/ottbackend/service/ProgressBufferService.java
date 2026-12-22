@@ -15,6 +15,7 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -34,6 +35,7 @@ import org.springframework.stereotype.Service;
  *
  * 유실·정합성 메모
  * - 운영 Redis는 AOF everysec로 버퍼·반영 중 스냅샷을 복원한다. 강제 종료 직전 약 1초의 쓰기는 유실될 수 있다.
+ * - DB 장애로 반영하지 못한 스냅샷은 Redis 에 남아 DB 가 돌아온 뒤 반영된다. 버리는 것은 제약을 위반한 행뿐이다.
  * - AOF 볼륨을 잃거나 영속화가 꺼진 환경에서는 마지막 DB 반영 후의 진행률을 잃을 수 있다.
  * - DB 는 항상 최신이 아니다. 진행률을 DB 에서 직접 읽는 경로(시청 기록 등)는 flush 주기만큼 뒤처진다.
  * - 조회는 버퍼를 먼저 보고 없을 때만 DB 로 내려가므로 사용자 관점에서는 즉시 반영으로 보인다.
@@ -129,8 +131,15 @@ public class ProgressBufferService {
                     .build());
         }
 
-        for (int i = 0; i < rows.size(); i += CHUNK_SIZE) {
-            upsertChunk(rows.subList(i, Math.min(i + CHUNK_SIZE, rows.size())));
+        try {
+            for (int i = 0; i < rows.size(); i += CHUNK_SIZE) {
+                upsertChunk(rows.subList(i, Math.min(i + CHUNK_SIZE, rows.size())));
+            }
+        } catch (RuntimeException ex) {
+            // DB 장애처럼 행과 무관한 실패다. 스냅샷을 남겨 두면 다음 주기의 drain 이 이것부터 다시 반영한다.
+            // 이미 반영한 청크를 다시 반영해도 결과는 같다(upsert 가 기록시각이 더 오래된 값으로 덮지 않는다).
+            log.error("진행률 버퍼 반영 중단 - 스냅샷 {}건을 남기고 다음 주기에 다시 시도한다", rows.size(), ex);
+            return;
         }
         redisTemplate.delete(FLUSHING_KEY); // 반영이 끝난 스냅샷만 지운다
         log.debug("진행률 버퍼 반영 완료 - {}건", rows.size());
@@ -152,16 +161,18 @@ public class ProgressBufferService {
     /**
      * 청크 단위 upsert. 한 행이 FK 위반(에피소드/사용자 삭제 등)이면 청크 전체가 실패하므로
      * 그때만 행 단위로 다시 시도해 문제 행만 버린다.
+     * - 그 밖의 예외는 행의 잘못이 아니므로 그대로 던져 flush 를 중단시킨다. DB 장애를 행 단위로 다시 시도하면 행마다
+     *   커넥션 대기 시간을 채운 뒤 정상 행까지 버리게 된다.
      */
     private void upsertChunk(List<EpisodeProgressFlushDto> chunk) {
         try {
             progressQueryMapper.upsertProgressBatch(chunk);
-        } catch (Exception ex) {
+        } catch (DataIntegrityViolationException ex) {
             log.warn("진행률 배치 반영 실패({}건) - 행 단위로 재시도한다", chunk.size(), ex);
             for (EpisodeProgressFlushDto row : chunk) {
                 try {
                     progressQueryMapper.upsertProgressBatch(List.of(row));
-                } catch (Exception rowEx) {
+                } catch (DataIntegrityViolationException rowEx) {
                     log.error("진행률 반영 실패 - userId: {}, episodeId: {} (버림)", row.getUserId(), row.getEpisodeId(), rowEx);
                 }
             }

@@ -24,7 +24,8 @@ import org.springframework.stereotype.Repository;
  * 메서드 개요
  * - findActiveEffectiveByUser: 주어진 시점(now)에 유효한 사용자 구독(ACTIVE) 조회
  * - findTopByUser_IdOrderByStartAtDesc: 사용자 최근 구독(상태 무관) 조회
- * - findAllByUserAndStatusIn: 주어진 상태들의 구독 전체 조회(탈퇴 시 즉시 해지 대상)
+ * - findActiveEffectiveByUserForUpdate: 유효한 구독을 고치는 경로용 행 락 조회
+ * - findAllByUserAndStatusInForUpdate: 주어진 상태들의 구독 전체 조회(탈퇴 시 즉시 해지 대상)
  */
 @Repository
 public interface MembershipSubscriptionRepository extends JpaRepository<MembershipSubscription, Long> {
@@ -48,9 +49,36 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
             @Param("status") MembershipSubscriptionStatus status,
             @Param("now") LocalDateTime now);
 
-    Optional<MembershipSubscription> findTopByUser_IdOrderByStartAtDesc(Long userId); // 최근 구독(상태 무관)
+    // 지금 유효한 구독을 고치려는 경로 전용 조회(위 조회 + 비관적 쓰기 락).
+    //
+    // 락이 필요한 이유: 이 엔티티의 UPDATE 는 전체 컬럼을 쓴다. 잠그지 않고 읽어 고치면 그사이 다른 경로가 커밋한
+    // 변경을 읽어둔 옛 값으로 되돌린다(차액 결제 확정 중에 커밋된 해지 예약이 사라졌다).
+    // - 대기형이다. 기다렸다가 앞선 변경 위에 내 변경을 얹는 것이 원하는 결말이다. 대기 상한은 호출자가 같은 트랜잭션에서
+    //   UserRepository.limitLockWait 로 건다.
+    // - 락 순서는 payments → users → subscriptions 다. 구독을 잠근 뒤에 앞의 두 테이블 행을 잠그지 않는다.
+    // - 이미 영속성 컨텍스트에 올라온 엔티티는 이 조회가 값을 새로 채우지 않는다. 같은 트랜잭션에서 락 없는 조회로
+    //   먼저 읽지 말고 이 조회로 처음 읽는다.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(
+            """
+		select s from MembershipSubscription s
+		where s.user.id = :userId
+		  and s.status = :status
+		  and s.startAt <= :now
+		  and (s.endAt is null or s.endAt >= :now)
+		order by s.startAt desc
+		limit 1
+	""")
+    Optional<MembershipSubscription> findActiveEffectiveByUserForUpdate(
+            @Param("userId") Long userId,
+            @Param("status") MembershipSubscriptionStatus status,
+            @Param("now") LocalDateTime now);
 
-    // 탈퇴 시 정리해야 할 구독 조회(ACTIVE + PAST_DUE).
+    // 최근 구독(상태 무관). 재결제가 이 행을 연장하거나 되살리므로 잠그고 읽는다(이유와 대기 상한은 위와 같다).
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<MembershipSubscription> findTopByUser_IdOrderByStartAtDesc(Long userId);
+
+    // 해지·탈퇴·환불이 정리할 구독 조회(ACTIVE + PAST_DUE).
     // endAt 조건을 넣지 않는다: 만료됐는데도 PAST_DUE 로 남아 던닝 재시도가 도는 구독을 놓치면,
     // 익명화된 계정에 계속 결제가 시도된다.
     // findActiveEffectiveByUser 와 달리 limit 1 을 쓰지 않는다. 그쪽은 "지금 유효한 구독 하나"를 고르는
@@ -58,16 +86,7 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
     // 위에 적힌 이유로 겹치는 ACTIVE 구독이 실제로 생기고 ACTIVE 와 PAST_DUE 가 공존할 수도 있는데,
     // 한 건만 끊으면 남은 구독이 autoRenew=true 인 채로 살아남아 정기결제 배치(ACTIVE/PAST_DUE +
     // autoRenew ON 이 대상)가 익명화된 계정에 계속 청구한다.
-    @Query(
-            """
-		select s from MembershipSubscription s
-		where s.user.id = :userId
-		  and s.status in :statuses
-		order by s.startAt desc
-	""")
-    List<MembershipSubscription> findAllByUserAndStatusIn(
-            @Param("userId") Long userId, @Param("statuses") Collection<MembershipSubscriptionStatus> statuses);
-
+    //
     // 해지는 청구 확정이 끝나면 확정된 상태로 진행한다. 호출자의 트랜잭션에서 대기 상한을 건다.
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query(
@@ -99,6 +118,12 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
     @Query("select s from MembershipSubscription s where s.id = :id")
     Optional<MembershipSubscription> findByIdForUpdate(@Param("id") Long id);
 
+    // 위와 같은 행 락이지만 기다린다. 예약된 플랜 변경을 적용하는 경로가 쓴다: 경합에서 졌다고 건너뛰면 같은 배치가 곧바로
+    // 옛 플랜 가격으로 청구한다. 대기 상한은 호출자가 UserRepository.limitLockWait 로 건다.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from MembershipSubscription s where s.id = :id")
+    Optional<MembershipSubscription> findByIdForUpdateWaiting(@Param("id") Long id);
+
     // 예약된 플랜 변경을 적용하는 경로 전용 조회.
     //
     // fetch join 인 이유(ARCHITECTURE 3절 [상황] @Query): 변경 안내 메일은 트랜잭션 밖에서 보내야 하는데
@@ -108,6 +133,9 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
     //
     // nextPlan 이 inner join 인 것은 의도다. 매퍼가 대상을 고른 뒤 이 조회 사이에 다른 경로가 예약을
     // 이미 적용했다면 next_plan_id 가 비어 결과가 없고, 그 건은 건너뛰는 것이 맞다.
+    //
+    // 여기에 @Lock 을 붙이지 않는다. FOR UPDATE 는 조인한 users·plans 행까지 잠가 락 순서(users → subscriptions)를 깬다.
+    // 호출자가 findByIdForUpdateWaiting 으로 구독 행만 먼저 잠근 뒤 부른다.
     @Query(
             """
 		select s from MembershipSubscription s

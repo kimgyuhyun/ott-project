@@ -7,6 +7,7 @@ import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PaymentStatus;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
+import com.ottproject.ottbackend.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -32,9 +33,13 @@ public class AdminSubscriptionService {
 
     private final MembershipSubscriptionRepository subscriptionRepository;
     private final PaymentRepository paymentRepository;
+    private final UserRepository userRepository; // 락 대기 상한 설정용
 
     /**
      * 환불된 결제에 대응하는 활성 구독을 즉시 해지한다.
+     * - 환불은 확정될 때 그 결제의 기간만 구독에서 뺀다(PaymentCommandService). 그러므로 환불된 결제가 있어도, 기간을 준
+     *   다른 결제가 환불되지 않고 남은 사용자의 구독은 정상이라 건드리지 않는다.
+     * - 차액 결제 환불은 플랜만 되돌리므로 해지 사유가 아니다.
      * 이미 해지된 구독은 조회 조건(ACTIVE)에서 빠지므로 여러 번 실행해도 결과가 같다.
      *
      * @return 해지 처리한 구독 수
@@ -44,14 +49,18 @@ public class AdminSubscriptionService {
         List<Payment> refundedPayments = paymentRepository.findByStatus(PaymentStatus.REFUNDED);
         log.info("환불된 결제 수: {}", refundedPayments.size());
 
+        userRepository.limitLockWait("5s"); // 아래 구독 행 락의 대기 상한
         LocalDateTime now = LocalDateTime.now();
         int fixedCount = 0;
 
         for (Payment payment : refundedPayments) {
             Long userId = payment.getUser().getId();
+            if (PaymentCommandService.isProration(payment) || hasOtherPaidPeriod(userId)) {
+                continue;
+            }
 
-            Optional<MembershipSubscription> active =
-                    subscriptionRepository.findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now);
+            Optional<MembershipSubscription> active = subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                    userId, MembershipSubscriptionStatus.ACTIVE, now);
             if (active.isEmpty()) {
                 continue;
             }
@@ -69,6 +78,12 @@ public class AdminSubscriptionService {
         }
 
         return fixedCount;
+    }
+
+    /** 구독 기간을 준 결제(차액 결제 제외) 중 환불되지 않은 것이 있는가 */
+    private boolean hasOtherPaidPeriod(Long userId) {
+        return paymentRepository.findByUser_IdAndStatus(userId, PaymentStatus.SUCCEEDED).stream()
+                .anyMatch(paid -> !PaymentCommandService.isProration(paid));
     }
 
     /**

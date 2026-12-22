@@ -10,6 +10,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.Map;
@@ -20,6 +21,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -56,6 +59,9 @@ class ImportPaymentGatewayTest {
     private static final String MERCHANT_UID = "order_123";
     private static final long EXPECTED_AMOUNT = 9900L;
     private static final long IAMPORT_NOW = 1_700_000_000L; // 아임포트가 응답에 실어 주는 서버 시각(epoch)
+
+    private static final String REJECTED = "{\"code\":1,\"message\":\"취소할 수 없는 거래입니다.\",\"response\":null}";
+    private static final String WITHOUT_CODE = "{\"message\":null,\"response\":null}";
 
     @Mock
     private RestTemplate rest;
@@ -465,6 +471,68 @@ class ImportPaymentGatewayTest {
             assertThat(result.providerPaymentId).isEqualTo(IMP_UID);
             assertThat(result.receiptUrl).isEqualTo("https://receipt.test/1");
             assertThat(result.paidAt).isNotNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("issueRefund·prepare - 아임포트의 논리적 거절(HTTP 200 + code != 0)을 성공으로 오인하면 안 된다")
+    class LogicalRejection {
+
+        /** 실제 RestTemplate 처럼 요청한 응답 타입(Map 또는 String)에 맞춰 같은 본문을 돌려준다. */
+        private void givenBody(String rawJson) throws Exception {
+            Object tokenResponse = newTokenResponse("test-token");
+            given(rest.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                    .willAnswer(invocation -> {
+                        String url = invocation.getArgument(0);
+                        if (url.endsWith("/users/getToken")) {
+                            return ResponseEntity.ok(tokenResponse);
+                        }
+                        Class<?> type = invocation.getArgument(3);
+                        return ResponseEntity.ok(
+                                type == String.class ? rawJson : new ObjectMapper().readValue(rawJson, type));
+                    });
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {REJECTED, WITHOUT_CODE})
+        @DisplayName("환불이 거절되거나 code 가 없으면 예외를 던진다 - 돈이 돌아가지 않았는데 REFUNDED 로 확정되면 안 된다")
+        void refundThrows(String body) throws Exception {
+            givenBody(body);
+
+            assertThatThrownBy(() -> gateway.issueRefund(IMP_UID, EXPECTED_AMOUNT))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {REJECTED, WITHOUT_CODE})
+        @DisplayName("사전등록이 거절되면 예외를 던진다 - 금액이 고정되지 않은 채 결제창이 열리면 안 된다")
+        void prepareThrows(String body) throws Exception {
+            givenBody(body);
+
+            assertThatThrownBy(() -> gateway.prepare(MERCHANT_UID, EXPECTED_AMOUNT))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {REJECTED, WITHOUT_CODE})
+        @DisplayName("체크아웃 세션의 사전등록이 거절돼도 예외를 던진다")
+        void createCheckoutSessionThrows(String body) throws Exception {
+            givenBody(body);
+
+            assertThatThrownBy(() -> gateway.createCheckoutSession(null, null, null, null, "kakao", EXPECTED_AMOUNT))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+
+        @Test
+        @DisplayName("code 가 0 이면 환불·사전등록이 정상으로 끝난다")
+        void acceptsZeroCode() throws Exception {
+            givenBody("{\"code\":0,\"message\":null,\"response\":{}}");
+
+            assertThat(gateway.issueRefund(IMP_UID, EXPECTED_AMOUNT).providerRefundId)
+                    .isEqualTo(IMP_UID);
+            gateway.prepare(MERCHANT_UID, EXPECTED_AMOUNT);
+            assertThat(gateway.createCheckoutSession(null, null, null, null, "kakao", EXPECTED_AMOUNT).sessionId)
+                    .startsWith("order_");
         }
     }
 

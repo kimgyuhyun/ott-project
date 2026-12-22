@@ -165,7 +165,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("탈퇴 즉시 해지 - ACTIVE 구독을 CANCELED + autoRenew off 로 바꾼다(잔여기간 소멸)")
     void cancelImmediatelyForWithdrawalEndsActiveSubscription() {
-        given(subscriptionRepository.findAllByUserAndStatusIn(eq(1L), any())).willReturn(List.of(sub));
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of(sub));
 
         service.cancelImmediatelyForWithdrawal(1L);
 
@@ -181,7 +182,8 @@ class MembershipCommandServiceTest {
     @DisplayName("탈퇴 즉시 해지 - PAST_DUE 구독도 CANCELED 로 바꿔 던닝 재시도를 멈춘다")
     void cancelImmediatelyForWithdrawalEndsPastDueSubscription() {
         sub.applyPaymentFailure(LocalDateTime.now()); // 결제 실패 → PAST_DUE, 던닝 재시도 중
-        given(subscriptionRepository.findAllByUserAndStatusIn(eq(1L), any())).willReturn(List.of(sub));
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of(sub));
 
         service.cancelImmediatelyForWithdrawal(1L);
 
@@ -194,7 +196,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("탈퇴 즉시 해지 - 구독이 없으면 예외 없이 아무것도 하지 않는다(구독 없는 사용자도 탈퇴해야 한다)")
     void cancelImmediatelyForWithdrawalWithoutSubscriptionDoesNothing() {
-        given(subscriptionRepository.findAllByUserAndStatusIn(eq(1L), any())).willReturn(List.of());
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of());
 
         service.cancelImmediatelyForWithdrawal(1L);
 
@@ -209,7 +212,8 @@ class MembershipCommandServiceTest {
         MembershipSubscription older = MembershipSubscription.createSubscription(
                 User.reference(1L), plan("BASIC", 9900L, 1), LocalDateTime.now().minusMonths(2), null);
         older.applyPaymentFailure(LocalDateTime.now()); // 던닝 재시도 중인 PAST_DUE
-        given(subscriptionRepository.findAllByUserAndStatusIn(eq(1L), any())).willReturn(List.of(sub, older));
+        given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
+                .willReturn(List.of(sub, older));
 
         service.cancelImmediatelyForWithdrawal(1L);
 
@@ -227,7 +231,8 @@ class MembershipCommandServiceTest {
     @DisplayName("재개 - 해지 예약된 구독의 자동갱신을 되살린다")
     void resumeRestoresAutoRenew() {
         sub.scheduleCancellationAtPeriodEnd(); // 해지 예약 상태
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         service.resume(1L);
@@ -241,7 +246,8 @@ class MembershipCommandServiceTest {
     @DisplayName("해지 예약이 아닌 구독은 재개할 수 없다 - 400")
     void resumeOnNonCanceledSubscriptionIsRejected() {
         // setUp 의 구독은 해지 예약된 적이 없다(팩토리 기본값 cancelAtPeriodEnd=false)
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         assertThatThrownBy(() -> service.resume(1L))
@@ -253,7 +259,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("유효한 구독이 없으면 재개할 수 없다 - 400")
     void resumeWithoutSubscriptionIsRejected() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.resume(1L))
@@ -360,7 +367,7 @@ class MembershipCommandServiceTest {
     }
 
     @Test
-    @DisplayName("구독 - 이미 만료된 구독은 이어붙이지 않고 지금부터 시작한다")
+    @DisplayName("구독 - 만료됐지만 자동갱신 중인 구독은 새 행 없이 그 행을 과거 종료일이 아니라 지금부터 갱신한다")
     void subscribeDoesNotExtendFromExpiredSubscription() {
         MembershipSubscription expired = MembershipSubscription.createSubscription(
                 User.reference(1L), plan("BASIC", 9900L, 1),
@@ -372,8 +379,11 @@ class MembershipCommandServiceTest {
         LocalDateTime before = LocalDateTime.now();
         service.subscribe(1L, subscribeReq("BASIC"));
 
-        // 과거 종료일부터 시작하면 결제한 기간이 이미 지난 채로 시작된다
-        assertThat(captureSaved().getStartAt()).isBetween(before, LocalDateTime.now());
+        // 과거 종료일부터 이어붙이면 결제한 기간의 일부가 이미 지난 채로 시작된다
+        assertThat(expired.getEndAt())
+                .isBetween(before.plusMonths(1), LocalDateTime.now().plusMonths(1));
+        assertThat(expired.getNextBillingAt()).isEqualTo(expired.getEndAt());
+        verify(subscriptionRepository, never()).save(any());
     }
 
     @Test
@@ -445,7 +455,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("플랜 변경 - 유효한 구독이 없으면 400")
     void changePlanWithoutSubscriptionIsRejected() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.changePlan(1L, changeReq("PREMIUM")))
@@ -456,7 +467,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("플랜 변경 - 존재하지 않는 플랜이면 400")
     void changePlanToUnknownPlanIsRejected() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(subscriptionOnPlan(plan("BASIC", 9900L, 1))));
         given(planRepository.findByCode("NOPE")).willReturn(Optional.empty());
 
@@ -469,7 +481,8 @@ class MembershipCommandServiceTest {
     @DisplayName("플랜 변경 - 현재와 같은 플랜이면 400 (차액 0원 결제/무의미한 전환 방지)")
     void changePlanToSamePlanIsRejected() {
         MembershipPlan basic = plan("BASIC", 9900L, 1);
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(subscriptionOnPlan(basic)));
         given(planRepository.findByCode("BASIC")).willReturn(Optional.of(basic));
 
@@ -488,7 +501,8 @@ class MembershipCommandServiceTest {
         MembershipPlan basic = plan("BASIC", 9900L, 1);
         MembershipPlan premium = plan("PREMIUM", 19900L, 1);
         MembershipSubscription sub = subscriptionOnPlan(basic);
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
         given(planRepository.findByCode("PREMIUM")).willReturn(Optional.of(premium));
 
@@ -507,7 +521,8 @@ class MembershipCommandServiceTest {
         MembershipPlan basic = plan("BASIC", 9900L, 1);
         MembershipSubscription sub = subscriptionOnPlan(premium);
         LocalDateTime nextBilling = sub.getNextBillingAt();
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
         given(planRepository.findByCode("BASIC")).willReturn(Optional.of(basic));
 
@@ -528,7 +543,8 @@ class MembershipCommandServiceTest {
         MembershipPlan premium = plan("PREMIUM", 19900L, 1);
         // 무기한: 조회 쿼리가 "s.endAt is null" 을 유효 구독으로 취급한다
         MembershipSubscription sub = subscriptionOnPlan(basic, null);
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
         given(planRepository.findByCode("PREMIUM")).willReturn(Optional.of(premium));
 
@@ -543,7 +559,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("예약 취소 - 유효한 구독이 없으면 400")
     void cancelScheduledPlanChangeWithoutSubscriptionIsRejected() {
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.cancelScheduledPlanChange(1L))
@@ -555,7 +572,8 @@ class MembershipCommandServiceTest {
     @DisplayName("예약 취소 - 예약된 플랜 변경이 없으면 400")
     void cancelScheduledPlanChangeWithoutScheduleIsRejected() {
         MembershipSubscription sub = subscriptionOnPlan(plan("BASIC", 9900L, 1)); // 예약 없음(팩토리 기본값)
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         assertThatThrownBy(() -> service.cancelScheduledPlanChange(1L))
@@ -568,7 +586,8 @@ class MembershipCommandServiceTest {
     void cancelScheduledPlanChangeClearsSchedule() {
         MembershipSubscription sub = subscriptionOnPlan(plan("PREMIUM", 19900L, 1));
         sub.schedulePlanChange(plan("BASIC", 9900L, 1), LocalDateTime.now().plusDays(15), PlanChangeType.DOWNGRADE);
-        given(subscriptionRepository.findActiveEffectiveByUser(eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
+        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
+                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
                 .willReturn(Optional.of(sub));
 
         service.cancelScheduledPlanChange(1L);
