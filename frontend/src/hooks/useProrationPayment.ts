@@ -223,7 +223,7 @@ export const useProrationPayment = () => {
                 response.imp_uid,
               );
               if (!result.success) {
-                // 다른 탭에서 이미 올린 플랜이다. 플랜은 그대로이고 이번 차액은 서버가 전액 환불한다.
+                // 다른 탭에서 이미 올린 플랜이거나 구독이 끝났다. 구독은 그대로이고 이번 차액은 서버가 전액 환불한다.
                 const error = new PaymentError(
                   PaymentErrorCode.PAYMENT_FAILED,
                   result.errorMessage || "차액 결제에 실패했습니다.",

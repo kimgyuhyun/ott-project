@@ -43,7 +43,7 @@ function PaymentSuccessContent() {
         if (type === "proration") {
           const result = await processProrationPayment(id, impUid);
           if (!result.success) {
-            // 이미 이용 중인 플랜의 차액을 또 냈다. 플랜은 그대로이고 이번 차액은 서버가 전액 환불한다.
+            // 이미 이용 중인 플랜이거나 구독이 끝났다. 구독은 그대로이고 이번 차액은 서버가 전액 환불한다.
             setErrorMessage(
               result.errorMessage || "차액 결제를 처리하지 못했습니다.",
             );

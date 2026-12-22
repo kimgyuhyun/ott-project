@@ -21,6 +21,7 @@ import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Money;
 import com.ottproject.ottbackend.entity.PaymentMethod;
 import com.ottproject.ottbackend.entity.User;
+import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PaymentMethodType;
 import com.ottproject.ottbackend.enums.PaymentProvider;
 import com.ottproject.ottbackend.enums.PaymentStatus;
@@ -78,7 +79,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
  * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
  * - 결제 1건을 환불하면 그 결제가 준 것(기간 또는 플랜)만 한 번 되돌린다.
- * - 같은 차액을 두 번 내면 두 번째는 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
+ * - 구독에 반영할 수 없는 차액(두 번 냈거나 구독이 끝난 뒤 낸 것)은 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
  *
  * 왜 서비스를 모두 실물로 두나
  * - 결함이 PaymentCommandService 와 RecurringBillingService 와 MembershipCommandService 사이의 경계에 있다.
@@ -631,6 +632,30 @@ class SubscriptionSettlementTest {
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
                 .as("영수증 메일")
                 .isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(MembershipSubscriptionStatus.class)
+    @DisplayName("결제창이 열린 동안 구독이 끝나면 낸 차액은 전액 환불되고 구독은 그대로다")
+    void prorationPaidAfterSubscriptionEnded_isRefunded(MembershipSubscriptionStatus endedAs) {
+        Long userId = subscriber("ended@example.com");
+        Long paymentId = prorationCheckout(userId);
+        expire(userId);
+        jdbcTemplate.update("UPDATE subscriptions SET status = ? WHERE user_id = ?", endedAs.name(), userId);
+        Map<String, Object> before = subscription(userId);
+        List<String> claimAtRefundCall = new ArrayList<>();
+        givenRefund(() -> claimAtRefundCall.add(refundClaimStatus(paymentId)));
+
+        Map<String, Object> response = completeProration(userId, paymentId, "imp_1");
+
+        assertThat(claimAtRefundCall).as("환불 호출 시점에 커밋돼 있는 시도 기록").containsExactly("CLAIMED");
+        verify(paymentGateway).issueRefund("imp_1", prorationAmount(paymentId));
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(response.get("success")).isEqualTo(false);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+                .as("영수증 메일")
+                .isZero();
     }
 
     @ParameterizedTest
