@@ -783,6 +783,16 @@ class PaymentCommandServiceTest {
     }
 
     @Test
+    @DisplayName("기간 초과 - 재청구가 ready 면 닫지 않고 판정 불가다(닫으면 새 주문번호로 다시 청구된다)")
+    void expiredRebillReadyIsInconclusive() {
+        Payment payment = pendingPaymentWithSession("rebill_10_20260808_0_100");
+        givenExpiredPending(payment, reconcile(true, PaymentGateway.ReconcileStatus.READY));
+
+        assertThat(service.reconcileExpiredPending(1L)).isEqualTo(ReconcileOutcome.INCONCLUSIVE);
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
+    }
+
+    @Test
     @DisplayName("기간 초과 - 결제사 조회가 실패하면 닫지 않고 판정 불가다(모르는 것을 이탈로 단정하지 않는다)")
     void expiredLookupFailureIsInconclusive() {
         Payment payment = pendingPaymentWithSession("sess_1");

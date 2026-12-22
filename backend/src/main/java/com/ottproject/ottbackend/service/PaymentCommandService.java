@@ -1374,10 +1374,12 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 왜 필요한가
      * - 결제창을 열고 이탈한 결제는 결제사에 기록이 없어 대사가 정리하지 못하고 PENDING 으로 영원히 남았다
      *   (2026-09-17 운영 53건). 그 상태로는 "기간을 넘긴 pending" 에 경보를 걸면 늘 켜져 있게 된다(ARCHITECTURE 5절).
-     * - 그래서 기간을 넘긴 건은 결론을 낸다. 결제사에 기록이 없거나 ready 면 CANCELED(세션 만료)로 닫고,
+     * - 그래서 기간을 넘긴 건은 결론을 낸다. 결제사에 기록이 없거나 결제창이 ready 면 CANCELED(세션 만료)로 닫고,
      *   기록이 있으면 기존 대사 규칙으로 정리한다. 결론을 못 내면 INCONCLUSIVE 로 남아 매 주기 경보용 카운터에 잡힌다.
      * - ready 를 닫아도 되는 이유: 결제창은 카드(pay_method card)만 써서 입금을 기다리는 가상계좌가 없다.
      *   닫힌 뒤 성공이 늦게 확정되더라도 markSucceededAndProvision 은 CANCELED 를 막지 않으므로 결제한 사용자는 지급받는다.
+     * - 재청구의 ready 는 닫지 않는다. 결제창 없이 서버가 요청한 결제라 이탈이 아니고, 닫으면 다음 시도가 새
+     *   merchant_uid 로 나가 이중 청구가 될 수 있다.
      * - 기간을 넘긴 차액 결제는 결제사에 기록이 있으면 사람이 본다. 그사이 구독이 갱신됐을 수 있어, 지금 플랜을 올리면
      *   낸 차액과 맞지 않는 기간에 적용된다.
      *
@@ -1393,6 +1395,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (r.lookupFailed) {
             log.warn("대사 판정 불가(기간 초과, 결제사 조회 실패) - paymentId: {}", paymentId);
             return ReconcileOutcome.INCONCLUSIVE; // 모르는 것을 이탈로 단정해 닫지 않는다
+        }
+        if (r.status == PaymentGateway.ReconcileStatus.READY && RebillMerchantUid.isRebill(target.merchantUid())) {
+            log.warn("대사 판정 불가(기간 초과 재청구가 결제사에서 ready) - paymentId: {}", paymentId);
+            return ReconcileOutcome.INCONCLUSIVE;
         }
         if (!r.found || r.status == PaymentGateway.ReconcileStatus.READY) {
             return self.expireUnpaidPending(paymentId, LocalDateTime.now());

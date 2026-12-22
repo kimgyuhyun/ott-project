@@ -193,7 +193,13 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
                     new HttpEntity<>(body, h),
                     String.class); // 호출
         } catch (org.springframework.web.client.HttpClientErrorException e) {
-            // 4xx: 아임포트가 요청 자체를 거부했다. 승인은 일어나지 않았으므로 확정 실패로 취급해도 된다.
+            // 408·429: 요청이 처리됐는지 알 수 없는 응답이라 거절로 세지 않는다(아래 무응답과 같다).
+            int httpStatus = e.getStatusCode().value();
+            if (httpStatus == 408 || httpStatus == 429) {
+                throw new ChargeException(
+                        FailureType.AMBIGUOUS, "HTTP_" + httpStatus, "재청구 결과 확인 불가 - merchant_uid: " + merchantUid);
+            }
+            // 그 밖의 4xx: 아임포트가 요청 자체를 거부했다. 승인은 일어나지 않았으므로 확정 실패로 취급해도 된다.
             // 401 이면 캐시된 토큰이 죽은 것이라 버린다. 다만 이 청구를 다시 부르지는 않는다 —
             // 재시도 판단은 결정적 merchant_uid 를 쥔 던닝의 몫이고, 여기서 다시 부르면 승인이 두 번 나갈 수 있다.
             if (e.getStatusCode().value() == 401) {
@@ -217,20 +223,30 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
         // 여기서 걸러내지 않으면 실패한 청구가 imp_uid 없는 SUCCEEDED 결제로 저장되고 던닝이 영원히 돌지 않는다.
         Number code = (Number) bodyMap.get("code"); // 아임포트 논리 응답 코드
         String message = (String) bodyMap.get("message"); // 아임포트 실패 메시지
-        if (code == null || code.intValue() != 0) {
+        if (code == null) {
+            // 본문이 비었거나 깨져 결과를 읽지 못했다. 승인됐을 수도 있으므로 무응답과 같게 본다.
+            throw new ChargeException(
+                    FailureType.AMBIGUOUS, "UNREADABLE_RESPONSE", "재청구 응답 판독 불가 - merchant_uid: " + merchantUid);
+        }
+        if (code.intValue() != 0) {
             throw new ChargeException(
                     FailureType.SOFT_DECLINE,
-                    code == null ? "UNKNOWN" : String.valueOf(code.intValue()),
+                    String.valueOf(code.intValue()),
                     message == null ? "아임포트 재청구 실패" : message);
         }
 
         String status = (String) nested(bodyMap, "response", "status"); // 결제 상태
         String impUid = (String) nested(bodyMap, "response", "imp_uid"); // 외부 결제 ID
-        if (!"paid".equals(status) || impUid == null || impUid.isBlank()) {
+        if ("failed".equals(status)) {
             throw new ChargeException(
-                    FailureType.SOFT_DECLINE,
-                    "NOT_PAID",
-                    message == null ? "아임포트 재청구가 완료되지 않음 - status: " + status : message);
+                    FailureType.SOFT_DECLINE, "NOT_PAID", message == null ? "아임포트 재청구가 승인되지 않음" : message);
+        }
+        if (!"paid".equals(status) || impUid == null || impUid.isBlank()) {
+            // 요청은 받아들여졌는데 승인도 거절도 아니다. 거절로 단정하면 새 merchant_uid 로 또 청구된다.
+            throw new ChargeException(
+                    FailureType.AMBIGUOUS,
+                    "NOT_SETTLED",
+                    "재청구 결과 확인 불가 - merchant_uid: " + merchantUid + ", status: " + status);
         }
 
         ChargeResult result = new ChargeResult(); // 결과
@@ -324,8 +340,8 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
      * merchant_uid로 결제 상태 역조회
      * - GET /payments/find/{merchant_uid} 사용. 결제 시도가 없으면 found=false.
      * - 조회 자체가 실패하면(네트워크, 5xx, 재시도 후 401) lookupFailed=true 로 "기록 없음"과 구분한다.
-     *   404 는 기록 없음으로 본다. 캡처한 실제 응답은 없다. 아임포트가 기록 없음을 200 + response:null 로 준다면
-     *   404 분기는 오지 않을 뿐이고, 404 로 준다면 결제창 이탈이 매 대사 주기마다 판정 불가로 세지는 것을 막는다.
+     *   기록 없음은 404 하나뿐이다(https://api.iamport.kr/api/docs "거래건이 존재하지 않는 경우"). 200 인데 결제
+     *   정보가 없으면 조회 실패로 본다. 기록 없음으로 읽으면 대사가 승인된 재청구를 CANCELED 로 닫고 다시 청구한다.
      * - 아임포트 원문 status 는 여기서 ReconcileStatus 로 정규화한다(어휘를 아는 유일한 지점).
      */
     @Override
@@ -346,7 +362,12 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
             java.util.Map<String, Object> res =
                     (java.util.Map<String, Object>) response.getBody().get("response");
             if (res == null) {
-                return r; // 결제 시도 기록 없음(prepare만 된 상태)
+                log.warn(
+                        "merchant_uid로 결제 역조회 - 200 응답에 결제 정보 없음 - merchant_uid: {}, code: {}",
+                        merchantUid,
+                        response.getBody().get("code"));
+                r.lookupFailed = true;
+                return r;
             }
             r.found = true;
             r.status = toReconcileStatus((String) res.get("status"), merchantUid);
