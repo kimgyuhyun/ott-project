@@ -43,3 +43,7 @@ jobs:
           build-root-directory: backend
           # 비공개 상용 캐시 컴포넌트를 쓰지 않는다. 이유는 ci.yml 의 setup-gradle 주석.
           cache-provider: basic
+          # 캐시를 읽기만 한다. ci.yml 의 backend 잡과 캐시 키가 같은데, 이 잡은 의존성 그래프만 해석해
+          # JAR 을 받지 않는다. 먼저 끝나 저장하면 backend 가 JAR 없는 캐시를 복원하고, 키가 이미 있어
+          # 다시 저장하지도 못한다. 그러면 매 빌드가 JAR 을 Maven Central 에서 받다가 429 로 실패한다.
+          cache-read-only: true
