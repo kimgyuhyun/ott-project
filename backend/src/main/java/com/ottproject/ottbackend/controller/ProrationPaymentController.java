@@ -43,11 +43,12 @@ public class ProrationPaymentController {
         return ResponseEntity.ok(response);
     }
 
-    @Operation(summary = "차액 결제 완료 처리", description = "차액 결제 성공 시 플랜을 즉시 변경합니다.")
+    @Operation(summary = "차액 결제 완료 처리", description = "차액 결제 성공 시 플랜을 즉시 변경합니다. 이미 처리된 결제에 다시 요청하면 처리 결과만 돌려줍니다.")
     @ApiResponse(
             responseCode = "200",
-            description = "결제 완료 처리 성공. 이미 대상 플랜 이상을 쓰고 있으면 success=false 이고 결제한 차액은 전액 환불된다")
-    @ApiResponse(responseCode = "400", description = "잘못된 요청: 이미 처리된 결제 또는 유효하지 않은 상태")
+            description = "결제 완료 처리 성공. 이미 대상 플랜 이상을 쓰고 있거나 유효한 구독이 없으면 success=false 이고 결제한 차액은 전액 환불된다")
+    @ApiResponse(responseCode = "400", description = "잘못된 요청: 결제 검증 실패, 또는 실패·취소·사용자 환불로 끝난 결제")
+    @ApiResponse(responseCode = "403", description = "본인의 결제가 아님")
     @ApiResponse(responseCode = "404", description = "결제를 찾을 수 없음")
     @PostMapping("/api/payments/proration/{paymentId}/complete")
     public ResponseEntity<Map<String, Object>> completeProrationPayment(

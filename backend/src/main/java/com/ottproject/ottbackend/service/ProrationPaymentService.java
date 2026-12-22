@@ -51,12 +51,14 @@ import org.springframework.web.server.ResponseStatusException;
  * - calculateProrationAmount: 차액 계산
  *
  * 이중 확정 방어 구조
- * - 확정 경로는 둘이다: 클라이언트 확정(completeProrationPayment) / 대사 배치(reconcilePending). 웹훅은
- *   클라이언트 확정과 거의 동시에 도착해 먼저 확정하면 정상 결제가 "이미 처리된 결제" 400 으로 보이므로 건너뛴다.
+ * - 확정 경로는 둘이다: 클라이언트 확정(completeProrationPayment) / 대사 배치(reconcilePending). 웹훅의 확정은
+ *   새 구독을 만드는 일반 결제용이라 차액 결제를 건너뛴다.
  * - 두 경로가 겹칠 수 있어 "PENDING 인가" 판정은 반드시 잠근 상태에서 해야 한다. 락 없이 읽고 분기하면 동시 요청
  *   둘 다 통과해 아웃박스가 2건 적재되고 영수증 메일이 2통 나간다.
  * - PaymentCommandService 의 확정 경로와 같은 3단계 구성이다:
  *   prepare(readOnly) → PG 재검증(트랜잭션 밖) → 락+재확인+확정(짧은 트랜잭션).
+ * - 이미 처리된 결제에 클라이언트 확정이 오면(대사가 먼저 끝냄, 응답 유실 뒤 재요청) 다시 확정하지 않고 실제 결과를
+ *   돌려준다. 낸 돈이 처리됐는데 화면에 실패로 보이지 않게 한다.
  * - 낸 차액을 구독에 반영할 수 없는 경우(서로 다른 결제로 두 번 냈거나, 결제창이 열린 동안 구독이 끝남)는 확정이
  *   가려내 그 결제를 전액 환불한다.
  */
@@ -234,9 +236,26 @@ public class ProrationPaymentService {
      *   아웃박스가 2건 적재돼 영수증 메일이 2통 나갔다.
      * - 락을 먼저 잡으면 PG 응답을 기다리는 내내 payments 행 락을 쥐게 된다(ARCHITECTURE 9절 금지).
      *   그래서 재검증은 트랜잭션 밖에서 끝내고, 확정만 짧은 트랜잭션 안에서 락을 잡고 한다.
+     *
+     * 이미 처리된 결제
+     * - 어느 단계에서 거절됐든 결제가 이미 처리돼 있으면 그 결과를 돌려준다. 재검증 불일치도 포함한다: 재검증 직전에
+     *   대사가 환불까지 끝냈으면 결제사는 승인 상태가 아니라고 답한다.
+     * - 1·3단계는 예외를 그대로 던진다. 대사가 그 예외로 물러나고, 여기서도 예외로 빠져야 4단계 환불을 또 부르지 않는다.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED) // PG 재검증이 트랜잭션 안에 들어가지 않게 한다
     public Map<String, Object> completeProrationPayment(Long userId, Long paymentId, String impUid) {
+        try {
+            return verifyAndConfirm(userId, paymentId, impUid);
+        } catch (ResponseStatusException e) {
+            Map<String, Object> settled = self.findSettledResult(userId, paymentId);
+            if (settled == null) {
+                throw e;
+            }
+            return settled;
+        }
+    }
+
+    private Map<String, Object> verifyAndConfirm(Long userId, Long paymentId, String impUid) {
         ProrationCompletionTarget target = self.prepareProrationCompletion(userId, paymentId); // 1단계: 소유자 검증 + 빠른 가드
 
         // 아임포트 API로 결제 재검증(클라 호출 자체를 신뢰하지 않음 → 결제 없이 무단 업그레이드 차단)
@@ -250,6 +269,29 @@ public class ProrationPaymentService {
         }
 
         return confirmAndRefundUnapplied(userId, paymentId, impUid);
+    }
+
+    /**
+     * 이미 처리된 차액 결제의 결과를 다시 만든다. 아무것도 바꾸지 않는다.
+     * @return 본인 결제가 아니거나, 아직 처리 전이거나, 돌려줄 결과가 없는 상태(실패·취소·사용자 환불)면 null
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> findSettledResult(Long userId, Long paymentId) {
+        Payment payment = paymentRepository
+                .findById(paymentId)
+                .filter(p -> p.getUser().getId().equals(userId))
+                .orElse(null);
+        if (payment == null) {
+            return null;
+        }
+        boolean unapplied = idempotencyKeyRepository
+                .findByKeyValue(PaymentCommandService.refundIdempotencyKey(paymentId))
+                .filter(PaymentCommandService::isUnappliedProrationRefund)
+                .isPresent();
+        if (unapplied) { // 환불이 끝나기 전에는 결제 상태가 SUCCEEDED 라, 상태보다 먼저 본다
+            return unappliedResponse(paymentId, "구독에 반영하지 못한 차액이라 전액 환불됩니다.");
+        }
+        return payment.getStatus() == PaymentStatus.SUCCEEDED ? appliedResponse(payment) : null;
     }
 
     /** 확정 3·4단계. 결제사가 승인을 확인해 준 뒤에만, 트랜잭션 밖에서 부른다. */
@@ -347,8 +389,8 @@ public class ProrationPaymentService {
      * 차액 결제 확정 3단계 — 결제 행을 잠그고 상태를 다시 확인한 뒤 플랜을 변경한다.
      * - 1단계에서 본 PENDING 은 낡았을 수 있다. 재검증하는 동안 같은 결제의 다른 요청이 먼저
      *   확정했다면 여기서 물러나야 한다. 그러지 않으면 영수증 메일이 두 번 나간다.
-     * - 경합에서 진 쪽은 순차 재요청과 똑같이 400 이다(기존 계약 유지).
-     *   해지처럼 성공으로 흡수하지 않는 이유는 응답에 플랜 변경 결과가 실려 나가기 때문이다.
+     * - 경합에서 진 쪽은 순차 재요청과 똑같이 400 예외로 물러난다. 클라이언트에 돌려줄 결과로 바꾸는 것은
+     *   completeProrationPayment 가 한다.
      * - 이 트랜잭션 안에는 외부 호출이 없다. PG 재검증은 호출자가 트랜잭션 밖에서 끝내고 들어온다(9절).
      * - 락 순서는 payments → subscriptions 다(정본 순서).
      * - 이미 대상 플랜 이상을 쓰고 있거나(탭 두 개에서 각각 결제) 유효한 구독이 없으면(결제창이 열린 동안 만료·해지)
@@ -426,29 +468,38 @@ public class ProrationPaymentService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
         }
 
+        log.info("차액 결제 완료 처리 완료 - userId: {}, paymentId: {}, targetPlan: {}", userId, paymentId, targetPlanCode);
+
+        return appliedResponse(payment);
+    }
+
+    /** 플랜에 반영된 결제의 응답. 플랜은 결제 확정과 같은 트랜잭션에서 바뀌므로 결제 시각이 곧 적용 시각이다. */
+    private Map<String, Object> appliedResponse(Payment payment) {
         Map<String, Object> response = new HashMap<>();
         response.put("success", true);
-        response.put("paymentId", paymentId);
+        response.put("paymentId", payment.getId());
         response.put(
                 "planChangeResult",
                 Map.of(
                         "changeType",
                         "UPGRADE",
                         "effectiveDate",
-                        now.toString(),
+                        payment.getPaidAt().toString(),
                         "prorationAmount",
                         payment.getPrice().getAmount(),
                         "message",
                         "플랜이 즉시 업그레이드되었습니다."));
-
-        log.info("차액 결제 완료 처리 완료 - userId: {}, paymentId: {}, targetPlan: {}", userId, paymentId, targetPlanCode);
-
         return response;
     }
 
     /** 결제 성공 기록과 환불 시도를 함께 커밋한다. 호출 전에 프로세스가 죽어도 대사가 이 키를 보고 환불한다. */
     private Map<String, Object> claimUnappliedRefund(Long paymentId, LocalDateTime now, String errorMessage) {
         idempotencyKeyRepository.save(PaymentCommandService.unappliedProrationRefundClaim(paymentId, now));
+        return unappliedResponse(paymentId, errorMessage);
+    }
+
+    /** 구독에 반영하지 못해 환불하는 결제의 응답 */
+    private Map<String, Object> unappliedResponse(Long paymentId, String errorMessage) {
         Map<String, Object> response = new HashMap<>();
         response.put("success", false);
         response.put("paymentId", paymentId);
