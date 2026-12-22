@@ -900,7 +900,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 환불 반영(공통) — 결제를 REFUNDED 로 바꾸고, 그 결제가 구독에 준 것만 되돌린다.
      * - 구독에는 다른 결제로 낸 기간이 함께 들어 있을 수 있다. 통째로 해지하면 환불하지 않은 결제의 기간까지 사라진다.
      * - 기간을 준 결제(체크아웃·재청구): 그 결제의 플랜 기간만큼 뺀다. 남는 기간이 없으면 즉시 해지한다.
-     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 단, 이중 납부 환불은 구독에 반영된 적이 없어 제외한다.
+     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 단, 반영하지 못한 차액의 환불은 되돌릴 것이 없어 제외한다.
      * - 확정된 적 없는 결제(SUCCEEDED 가 아님)는 구독에 준 것이 없으므로 결제 상태만 바꾼다.
      *
      * 호출자는 payments 행을 잠근 채로 들어와야 한다. 환불 통지는 API 확정·웹훅·대사로 여러 번 오고, 한 번만 빼는
@@ -913,7 +913,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         boolean provisioned = payment.getStatus() == PaymentStatus.SUCCEEDED
                 && idempotencyKeyRepository
                         .findByKeyValue(refundIdempotencyKey(payment.getId()))
-                        .filter(PaymentCommandService::isDuplicateProrationRefund)
+                        .filter(PaymentCommandService::isUnappliedProrationRefund)
                         .isEmpty();
         payment.applyGatewayRefund(refundedAmount, refundedAt); // 상태 + 환불 금액 + 환불 시각
         paymentRepository.save(payment);
@@ -1018,27 +1018,28 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     public static final String REFUND_KEY_PURPOSE = "payment.refund";
 
     /**
-     * 차액 이중 납부 환불의 용도 값. 키 값은 사용자 환불과 같은 규칙(결제당 하나)이라 둘 중 하나만 나가고, 용도로 갈리는 것은
-     * 뒤처리다: 구독을 바꾸지 않고, 환불이 나가지 않았으면 대사가 선점을 푸는 대신 다시 환불한다.
+     * 구독에 반영하지 못한 차액(이중 납부, 구독 종료 뒤 납부) 환불의 용도 값. 키 값은 사용자 환불과 같은 규칙(결제당 하나)이라
+     * 둘 중 하나만 나가고, 용도로 갈리는 것은 뒤처리다: 구독을 바꾸지 않고, 환불이 나가지 않았으면 대사가 선점을 푸는 대신
+     * 다시 환불한다. 문자열은 idempotency_keys 에 저장되는 값이라, 바꾸면 이미 커밋된 시도를 대사가 찾지 못한다.
      */
-    public static final String DUPLICATE_PRORATION_REFUND_PURPOSE = "payment.refund.duplicate-proration";
+    public static final String UNAPPLIED_PRORATION_REFUND_PURPOSE = "payment.refund.duplicate-proration";
 
-    /** 차액 이중 납부 환불 시도. 결제 확정과 같은 트랜잭션에서 저장하고, 커밋된 뒤 refundDuplicateProration 을 부른다. */
-    static IdempotencyKey duplicateProrationRefundClaim(Long paymentId, LocalDateTime now) {
+    /** 반영하지 못한 차액의 환불 시도. 결제 확정과 같은 트랜잭션에서 저장하고, 커밋된 뒤 refundUnappliedProration 을 부른다. */
+    static IdempotencyKey unappliedProrationRefundClaim(Long paymentId, LocalDateTime now) {
         return IdempotencyKey.createClaimedIdempotencyKey(
-                refundIdempotencyKey(paymentId), DUPLICATE_PRORATION_REFUND_PURPOSE, now);
+                refundIdempotencyKey(paymentId), UNAPPLIED_PRORATION_REFUND_PURPOSE, now);
     }
 
-    private static boolean isDuplicateProrationRefund(IdempotencyKey key) {
-        return DUPLICATE_PRORATION_REFUND_PURPOSE.equals(key.getPurpose());
+    private static boolean isUnappliedProrationRefund(IdempotencyKey key) {
+        return UNAPPLIED_PRORATION_REFUND_PURPOSE.equals(key.getPurpose());
     }
 
     /**
-     * 차액 이중 납부 환불 실행 — 환불 시도(duplicateProrationRefundClaim)가 커밋된 뒤에만 부른다.
+     * 반영하지 못한 차액의 환불 실행 — 환불 시도(unappliedProrationRefundClaim)가 커밋된 뒤에만 부른다.
      * - 예외가 나면 시도는 CLAIMED 로 남고, 환불 선점 대사가 역조회한 뒤 다시 부르거나 확정한다.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED) // 환불 호출이 트랜잭션 안에 들어가지 않게 한다
-    public void refundDuplicateProration(Long paymentId) {
+    public void refundUnappliedProration(Long paymentId) {
         RefundTarget target = self.loadRefundTarget(paymentId);
         PaymentGateway.RefundResult rr = paymentGateway.issueRefund(target.providerPaymentId(), target.amount());
         self.confirmRefunded(paymentId, target.amount(), rr.refundedAt != null ? rr.refundedAt : LocalDateTime.now());
@@ -1052,7 +1053,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      *   키만 남는다. 키에는 TTL 도 반납 경로도 없어 그 결제는 API 로 다시 환불할 수 없었다.
      * - 그렇다고 실패를 곧바로 "환불 안 나감"으로 볼 수는 없다. 타임아웃은 나갔을 수도 있어서,
      *   풀어주면 이중 환불이 된다. 그래서 푸는 판단을 게이트웨이 역조회에 맡긴다.
-     * - 차액 이중 납부 환불(DUPLICATE_PRORATION_REFUND_PURPOSE)은 환불이 나가지 않았으면 풀지 않고 다시 환불한다.
+     * - 반영하지 못한 차액의 환불(UNAPPLIED_PRORATION_REFUND_PURPOSE)은 환불이 나가지 않았으면 풀지 않고 다시 환불한다.
      *
      * @return 선점을 정리했으면 true(해제·재환불·확정), 판정 불가로 그대로 두었으면 false
      */
@@ -1074,11 +1075,11 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             case NOT_REFUNDED -> {
                 if (idempotencyKeyRepository
                         .findByKeyValue(refundKeyValue)
-                        .filter(PaymentCommandService::isDuplicateProrationRefund)
+                        .filter(PaymentCommandService::isUnappliedProrationRefund)
                         .isPresent()) {
-                    // 이중 납부 환불은 서비스가 돌려주기로 한 돈이라 다시 요청할 사용자가 없다. 풀지 않고 여기서 다시 환불한다.
+                    // 반영하지 못한 차액의 환불은 서비스가 돌려주기로 한 돈이라 다시 요청할 사용자가 없다. 풀지 않고 여기서 다시 환불한다.
                     // 또 실패하면 예외로 빠져 판정 불가로 세어지고, 선점이 남아 다음 주기가 이어받는다.
-                    self.refundDuplicateProration(paymentId);
+                    self.refundUnappliedProration(paymentId);
                     return true;
                 }
                 // 환불이 나가지 않았음이 확인됐다 → 선점을 지워 재환불을 열어준다.

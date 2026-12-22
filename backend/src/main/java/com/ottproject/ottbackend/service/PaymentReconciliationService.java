@@ -124,7 +124,7 @@ public class PaymentReconciliationService {
      *   IdempotencyKey 에는 updatedAt 이 없어 경과 시간 기준은 createdAt 뿐이다.
      * - 실제 환불 여부 판정은 건별로 게이트웨이 역조회에 맡긴다. 판정 불가면 선점을 그대로 둔다 —
      *   나갔을지 모르는 환불의 선점을 푸는 것은 이중 환불이다.
-     * - 차액 이중 납부 환불도 대상이다. 이쪽은 환불이 끝날 때까지 이 배치가 다시 환불한다.
+     * - 구독에 반영하지 못한 차액의 환불도 대상이다. 이쪽은 환불이 끝날 때까지 이 배치가 다시 환불한다.
      */
     @Scheduled(cron = "0 5/10 * * * *") // 10분마다(PENDING 대사와 시각을 어긋나게 둬 외부 API 호출이 겹치지 않게 한다)
     // 인스턴스가 2개라 락이 없으면 중복 실행되고, 건건이 외부 결제 API 를 부른다.
@@ -138,7 +138,7 @@ public class PaymentReconciliationService {
 
         List<IdempotencyKey> targets = new ArrayList<>();
         for (String purpose : List.of(
-                PaymentCommandService.REFUND_KEY_PURPOSE, PaymentCommandService.DUPLICATE_PRORATION_REFUND_PURPOSE)) {
+                PaymentCommandService.REFUND_KEY_PURPOSE, PaymentCommandService.UNAPPLIED_PRORATION_REFUND_PURPOSE)) {
             targets.addAll(idempotencyKeyRepository.findByPurposeAndStatusAndCreatedAtBefore(
                     purpose, IdempotencyKeyStatus.CLAIMED, staleBefore));
         }
