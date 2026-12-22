@@ -47,12 +47,13 @@ import org.springframework.web.server.ResponseStatusException;
  * 메서드 개요
  * - createProrationCheckout: 차액 결제 세션 생성
  * - completeProrationPayment: 차액 결제 완료 처리
+ * - reconcilePending: 확정 요청이 오지 않은 차액 결제를 결제사 상태로 정리(대사)
  * - calculateProrationAmount: 차액 계산
  *
  * 이중 확정 방어 구조
- * - 이 경로에는 백업 안전망이 없다. 웹훅(PaymentCommandService.processWebhook)과 대사 배치는
- *   merchant_uid 의 "proration_" 접두사를 보고 의도적으로 건너뛴다. 클라이언트 확정이 유일한 경로다.
- * - 그래서 "PENDING 인가" 판정은 반드시 잠근 상태에서 해야 한다. 락 없이 읽고 분기하면 동시 요청
+ * - 확정 경로는 둘이다: 클라이언트 확정(completeProrationPayment) / 대사 배치(reconcilePending). 웹훅은
+ *   클라이언트 확정과 거의 동시에 도착해 먼저 확정하면 정상 결제가 "이미 처리된 결제" 400 으로 보이므로 건너뛴다.
+ * - 두 경로가 겹칠 수 있어 "PENDING 인가" 판정은 반드시 잠근 상태에서 해야 한다. 락 없이 읽고 분기하면 동시 요청
  *   둘 다 통과해 아웃박스가 2건 적재되고 영수증 메일이 2통 나간다.
  * - PaymentCommandService 의 확정 경로와 같은 3단계 구성이다:
  *   prepare(readOnly) → PG 재검증(트랜잭션 밖) → 락+재확인+확정(짧은 트랜잭션).
@@ -248,6 +249,11 @@ public class ProrationPaymentService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제 검증에 실패했습니다. (PG 재검증 불일치)");
         }
 
+        return confirmAndRefundUnapplied(userId, paymentId, impUid);
+    }
+
+    /** 확정 3·4단계. 결제사가 승인을 확인해 준 뒤에만, 트랜잭션 밖에서 부른다. */
+    private Map<String, Object> confirmAndRefundUnapplied(Long userId, Long paymentId, String impUid) {
         Map<String, Object> response = self.confirmProrationPayment(userId, paymentId, impUid); // 3단계: 락 + 상태 재확인 + 확정
         if (Boolean.FALSE.equals(response.get("success"))) {
             // 4단계: 낸 차액을 구독에 반영하지 못했다. 환불 시도는 3단계에서 커밋됐고, 호출은 트랜잭션 밖인 여기서 한다.
@@ -262,6 +268,53 @@ public class ProrationPaymentService {
             }
         }
         return response;
+    }
+
+    /**
+     * 차액 결제 대사 — 확정 요청이 오지 않은(브라우저 종료, 네트워크 단절) PENDING 결제를 결제사 상태로 정리한다.
+     * - 승인된 결제는 클라이언트 확정과 같은 3·4단계로 보낸다: 플랜을 올리거나, 반영할 구독이 없으면 전액 환불한다.
+     * - 나머지(실패·취소·미결·금액 불일치)는 구독을 건드리지 않으므로 일반 결제의 대사 규칙을 그대로 쓴다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED) // 결제사 역조회와 환불이 트랜잭션 안에 들어가지 않게 한다
+    public ReconcileOutcome reconcilePending(Long paymentId) {
+        ProrationReconcileTarget target = self.prepareReconcile(paymentId);
+        if (target == null) {
+            return ReconcileOutcome.UNSETTLED; // 그사이 확정됨
+        }
+        PaymentGateway.ReconcileResult r = paymentGateway.findPaymentBySessionId(target.providerSessionId());
+        if (r.lookupFailed) {
+            log.warn("차액 결제 대사 판정 불가(결제사 조회 실패) - paymentId: {}", paymentId);
+            return ReconcileOutcome.INCONCLUSIVE;
+        }
+        if (!r.found || r.status == null) {
+            return ReconcileOutcome.UNSETTLED; // 결제 시도 기록 없음(결제창 이탈)
+        }
+        if (r.status != PaymentGateway.ReconcileStatus.PAID || r.amount != target.expectedAmount()) {
+            return paymentCommandService.applyReconcileResult(paymentId, r, LocalDateTime.now());
+        }
+        try {
+            confirmAndRefundUnapplied(target.userId(), paymentId, r.providerPaymentId);
+        } catch (ResponseStatusException e) {
+            if (self.prepareReconcile(paymentId) == null) {
+                return ReconcileOutcome.UNSETTLED; // 결제사에 묻는 동안 클라이언트 확정이 먼저 끝났다
+            }
+            throw e;
+        }
+        log.info("대사 배치로 차액 결제 확정 - paymentId: {}", paymentId);
+        return ReconcileOutcome.SETTLED;
+    }
+
+    /** 대사 1단계 — 역조회와 확정에 필요한 값을 뽑는다. PENDING 이 아니면 null. */
+    @Transactional(readOnly = true)
+    public ProrationReconcileTarget prepareReconcile(Long paymentId) {
+        return paymentRepository
+                .findById(paymentId)
+                .filter(payment -> payment.getStatus() == PaymentStatus.PENDING)
+                .map(payment -> new ProrationReconcileTarget(
+                        payment.getUser().getId(),
+                        payment.getProviderSessionId(),
+                        payment.getPrice().getAmount()))
+                .orElse(null);
     }
 
     /**
@@ -300,7 +353,7 @@ public class ProrationPaymentService {
      * - 락 순서는 payments → subscriptions 다(정본 순서).
      * - 이미 대상 플랜 이상을 쓰고 있거나(탭 두 개에서 각각 결제) 유효한 구독이 없으면(결제창이 열린 동안 만료·해지)
      *   구독을 바꾸지 않고, 이 결제의 전액 환불 시도만 남긴 뒤 success=false 를 돌려준다. 돈은 결제창에서 이미
-     *   빠져나갔으므로 예외로 끝내면 결제가 PENDING 으로 남고 돌려줄 경로가 없다.
+     *   빠져나갔으므로 예외로 끝내면 결제가 PENDING 으로 남고 돌려주지 못한다.
      */
     @Transactional
     public Map<String, Object> confirmProrationPayment(Long userId, Long paymentId, String impUid) {
@@ -486,4 +539,7 @@ public class ProrationPaymentService {
      * - 트랜잭션이 닫힌 뒤에 쓰이므로 엔티티를 그대로 들고 나가지 않는다(지연 로딩 필드 접근 방지).
      */
     public record ProrationCompletionTarget(String providerSessionId, long expectedAmount) {}
+
+    /** 차액 결제 대사 대상. 대사에는 로그인한 사용자가 없어 결제 소유자를 함께 뽑는다. */
+    public record ProrationReconcileTarget(Long userId, String providerSessionId, long expectedAmount) {}
 }

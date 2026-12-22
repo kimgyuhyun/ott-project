@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -77,6 +79,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * 무엇을 지키나
  * - 결제 1건은 구독 기간을 정확히 한 번만 바꾼다. 확정 경로(배치·웹훅·대사)의 도착 순서와 무관하다.
  * - 결제 결과는 그 결제가 가리키는 구독에만 반영되고, 새 구독 행이나 다른 구독을 건드리지 않는다.
+ * - 결제사가 승인한 차액은 확정 요청이 오지 않아도 구독에 반영되거나 전액 환불된다.
  * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
  * - 결제 1건을 환불하면 그 결제가 준 것(기간 또는 플랜)만 한 번 되돌린다.
  * - 구독에 반영할 수 없는 차액(두 번 냈거나 구독이 끝난 뒤 낸 것)은 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
@@ -694,6 +697,92 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 확정 요청이 서버에 오지 않은 차액 결제 =====
+
+    @Test
+    @DisplayName("차액을 낸 뒤 확정 요청이 오지 않아도 대사가 플랜을 한 번만 올린다")
+    void lostProrationConfirm_isAppliedByReconciliation() {
+        Long userId = subscriber("closed-tab@example.com");
+        LocalDateTime before = endAt(userId);
+        Long paymentId = abandonedProrationCheckout(userId);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+
+        paymentReconciliationService.reconcilePendingPayments();
+        paymentReconciliationService.reconcilePendingPayments();
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(endAt(userId)).isEqualTo(before);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+                .as("영수증 메일")
+                .isEqualTo(1);
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("확정 요청이 오지 않은 사이 구독이 끝났으면 대사가 차액을 전액 환불하고 구독은 그대로다")
+    void lostProrationConfirmAfterSubscriptionEnded_isRefundedByReconciliation() {
+        Long userId = subscriber("closed-tab-ended@example.com");
+        Long paymentId = abandonedProrationCheckout(userId);
+        expire(userId);
+        Map<String, Object> before = subscription(userId);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+        givenRefund(() -> {});
+
+        paymentReconciliationService.reconcilePendingPayments();
+
+        verify(paymentGateway).issueRefund("imp_1", prorationAmount(paymentId));
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("대사가 결제사에 묻는 동안 확정 요청이 먼저 끝나면 대사는 물러나고 플랜 변경과 영수증은 한 번뿐이다")
+    void prorationConfirmedDuringReconciliation_isLeftAlone() {
+        Long userId = subscriber("late-confirm@example.com");
+        Long paymentId = abandonedProrationCheckout(userId);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+        PaymentGateway.ReconcileResult paid = paymentGateway.findPaymentBySessionId("any");
+        willAnswer(invocation -> {
+                    completeProration(userId, paymentId, "imp_1");
+                    return paid;
+                })
+                .given(paymentGateway)
+                .findPaymentBySessionId(any());
+
+        assertThat(prorationPaymentService.reconcilePending(paymentId)).isEqualTo(ReconcileOutcome.UNSETTLED);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+                .as("영수증 메일")
+                .isEqualTo(1);
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "PAID, 1, PENDING",
+        "READY, 0, PENDING",
+        "UNKNOWN, 0, PENDING",
+        "FAILED, 0, FAILED",
+        "CANCELLED, 0, CANCELED"
+    })
+    @DisplayName("결제사에 정상 승인으로 남지 않은 차액 결제는 대사가 구독에 반영하지 않는다")
+    void unpaidProration_isNotAppliedByReconciliation(
+            PaymentGateway.ReconcileStatus gatewayStatus, long amountGap, String expectedStatus) {
+        Long userId = subscriber("unpaid@example.com");
+        Long paymentId = abandonedProrationCheckout(userId);
+        Map<String, Object> before = subscription(userId);
+        givenGatewayRecord(gatewayStatus, prorationAmount(paymentId) + amountGap);
+
+        paymentReconciliationService.reconcilePendingPayments();
+
+        assertThat(paymentStatus(paymentId)).isEqualTo(expectedStatus);
+        assertThat(subscription(userId)).isEqualTo(before);
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+    }
+
     // ===== 결제 1건 환불 =====
 
     /** 환불이 확정되는 경로. 아임포트는 환불을 cancelled 웹훅(CANCELED)으로도 알린다. */
@@ -969,6 +1058,26 @@ class SubscriptionSettlementTest {
         return (Long) prorationPaymentService
                 .createProrationCheckout(userId, prorationRequest(key))
                 .get("paymentId");
+    }
+
+    /** 차액 결제창을 열고 확정 요청 없이 대사 대상 시각(5분)을 넘긴 상태 */
+    private Long abandonedProrationCheckout(Long userId) {
+        Long paymentId = prorationCheckout(userId);
+        jdbcTemplate.update(
+                "UPDATE payments SET created_at = ? WHERE id = ?",
+                LocalDateTime.now().minusMinutes(6),
+                paymentId);
+        return paymentId;
+    }
+
+    /** 결제사 역조회가 돌려줄 결제 기록 */
+    private void givenGatewayRecord(PaymentGateway.ReconcileStatus status, long amount) {
+        PaymentGateway.ReconcileResult record = new PaymentGateway.ReconcileResult();
+        record.found = true;
+        record.status = status;
+        record.providerPaymentId = "imp_1";
+        record.amount = amount;
+        given(paymentGateway.findPaymentBySessionId(any())).willReturn(record);
     }
 
     private ProrationPaymentRequestDto prorationRequest(String key) {

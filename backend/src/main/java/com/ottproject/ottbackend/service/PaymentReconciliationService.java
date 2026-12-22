@@ -37,6 +37,7 @@ import org.springframework.stereotype.Service;
 public class PaymentReconciliationService {
     private final PaymentRepository paymentRepository; // 결제 조회/저장
     private final PaymentCommandService paymentCommandService; // 건별 대사(멱등 확정) 위임
+    private final ProrationPaymentService prorationPaymentService; // 차액 결제의 건별 대사 위임(확정이 플랜 변경이라 경로가 다르다)
     private final IdempotencyKeyRepository idempotencyKeyRepository; // 환불 선점 키 조회
     private final MeterRegistry meterRegistry; // 판정 불가 카운터 등록용
 
@@ -89,7 +90,11 @@ public class PaymentReconciliationService {
 
         int resolved = 0;
         for (Payment p : targets) {
-            resolved += reconcileOne(p, paymentCommandService::reconcilePending);
+            resolved += reconcileOne(
+                    p,
+                    PaymentCommandService.isProration(p)
+                            ? prorationPaymentService::reconcilePending
+                            : paymentCommandService::reconcilePending);
         }
         for (Payment p : expired) {
             resolved += reconcileOne(p, paymentCommandService::reconcileExpiredPending);
