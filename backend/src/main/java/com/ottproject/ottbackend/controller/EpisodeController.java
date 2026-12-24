@@ -2,6 +2,7 @@ package com.ottproject.ottbackend.controller;
 
 import com.ottproject.ottbackend.dto.EpisodeDto;
 import com.ottproject.ottbackend.dto.EpisodeProgressResponseDto;
+import com.ottproject.ottbackend.service.PaidPlaybackService;
 import com.ottproject.ottbackend.service.PlaybackSlotService;
 import com.ottproject.ottbackend.service.PlayerService;
 import com.ottproject.ottbackend.util.SecurityUtil;
@@ -38,6 +39,7 @@ public class EpisodeController {
     private final PlayerService playerService;
     private final SecurityUtil securityUtil;
     private final PlaybackSlotService slots;
+    private final PaidPlaybackService paidPlaybackService;
 
     @Operation(summary = "다음 에피소드 조회", description = "현재 에피소드의 다음 에피소드 정보를 조회합니다.")
     @ApiResponse(responseCode = "200", description = "조회 성공")
@@ -70,6 +72,7 @@ public class EpisodeController {
 
         slots.acquire(userId, session.getId(), playbackId);
         String streamUrl = playerService.getStreamUrl(userId, id);
+        paidPlaybackService.record(userId, id); // 거절된 요청을 시청으로 세지 않도록 주소까지 만든 뒤에 남긴다
         return ResponseEntity.ok()
                 .cacheControl(org.springframework.http.CacheControl.noStore())
                 .body(Map.of("url", streamUrl));

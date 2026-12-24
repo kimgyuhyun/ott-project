@@ -33,6 +33,7 @@ import com.ottproject.ottbackend.repository.IdempotencyKeyRepository;
 import com.ottproject.ottbackend.repository.MembershipPlanRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
+import com.ottproject.ottbackend.repository.PaidPlaybackRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
@@ -86,6 +87,9 @@ class PaymentCommandServiceTest {
 
     @Mock
     private PlayerProgressReadService playerProgressReadService;
+
+    @Mock
+    private PaidPlaybackRepository paidPlaybackRepository;
 
     @Mock
     private MembershipSubscriptionRepository subscriptionRepository;
@@ -596,7 +600,7 @@ class PaymentCommandServiceTest {
 
         assertThatThrownBy(() -> service.refundIfEligible(1L, 1L))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("시청한 경우 환불이 불가");
+                .hasMessageContaining("4화 이상을 재생한 경우 환불이 불가");
         verifyNoInteractions(paymentGateway);
     }
 

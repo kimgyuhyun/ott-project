@@ -194,7 +194,8 @@ class PlaybackSlotServiceTest {
         when(player.canStream(1L, 1L)).thenReturn(true);
         when(player.getStreamUrl(1L, 1L)).thenReturn("https://example.invalid/master.m3u8");
         var mvc = MockMvcBuilders.standaloneSetup(
-                        new EpisodeController(player, security, slots), new PlaybackController(slots, security))
+                        new EpisodeController(player, security, slots, mock(PaidPlaybackService.class)),
+                        new PlaybackController(slots, security))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         mvc.perform(get("/api/episodes/4/stream-url").session(first)).andExpect(status().isForbidden());
@@ -238,7 +239,8 @@ class PlaybackSlotServiceTest {
         org.mockito.Mockito.doThrow(new RedisConnectionFailureException("test"))
                 .when(unavailable)
                 .acquire(1L, session.getId(), null);
-        var mvc = MockMvcBuilders.standaloneSetup(new EpisodeController(player, security, unavailable))
+        var mvc = MockMvcBuilders.standaloneSetup(
+                        new EpisodeController(player, security, unavailable, mock(PaidPlaybackService.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         mvc.perform(get("/api/episodes/1/stream-url").session(session))

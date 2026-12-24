@@ -28,6 +28,7 @@ import com.ottproject.ottbackend.repository.IdempotencyKeyRepository;
 import com.ottproject.ottbackend.repository.MembershipPlanRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
+import com.ottproject.ottbackend.repository.PaidPlaybackRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
@@ -64,7 +65,7 @@ import org.springframework.web.server.ResponseStatusException;
  * - parseWebhookPayload: 웹훅 페이로드 파싱
  * - checkout: 체크아웃 세션 생성(멱등키 선삽입으로 중복 차단)
  * - applyWebhookEvent: SUCCEEDED/FAILED/CANCELED/REFUNDED 상태 전이 및 구독 반영
- * - refundIfEligible: 7일 이내·미시청 정책 검증 후 환불 실행
+ * - refundIfEligible: 7일 이내·결제 후 4화 이상 미재생 정책 검증 후 환불 실행
  *
  * 결제 확정의 이중 지급 방어 구조
  * - 확정 경로는 셋이다: 클라 확정(completePayment) / 웹훅(applyWebhookEvent) / 대사 배치(reconcilePending).
@@ -86,6 +87,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
 
     private final PaymentGateway paymentGateway; // 게이트웨이 어댑터(IMPORT 구현 주입)
     private final PlayerProgressReadService playerProgressReadService; // 플레이어 진행률 읽기 서비스(누적 시청 검증)
+    private final PaidPlaybackRepository paidPlaybackRepository; // 유료 회차 재생 시각(환불 판정)
     private final MembershipSubscriptionRepository subscriptionRepository; // 구독 리포지토리(웹훅 전이 반영)
     private final PaymentQueryMapper paymentQueryMapper; // 결제 조회 매퍼
     private final PaymentMethodRepository paymentMethodRepository; // 빌링키 확인 후 저장 결제수단 등록/조회
@@ -778,7 +780,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
 
     /**
      * 환불 정책 검증 후 환불 실행
-     * - 조건: 결제일로부터 7일 이내 AND 전혀 시청하지 않음
+     * - 조건: 결제일로부터 7일 이내 AND 결제 후 4화 이상을 재생하지 않음
      *
      * 3단계로 쪼갠 이유 (completePayment 와 같은 형태)
      * - 예전에는 이 메서드 전체가 클래스 레벨 @Transactional 안에서 돌았다. 락 없이 findById 로 읽은 상태로
@@ -847,14 +849,15 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (payment.getPaidAt().plusDays(7).isBefore(LocalDateTime.now())) { // 7일 초과
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "환불 가능 기간을 초과했습니다. (7일 이내만 환불 가능)"); // 400
         }
-        // 시청 조건: 시청 이력이 없어야 함 (시청 이력이 있으면 환불 불가)
+        // 시청 조건: 결제 후 4화 이상을 재생하지 않았어야 한다. 진행률은 사용자가 지우거나 되감을 수 있어 이것만으로는
+        // 부족하고, 재생 기록은 아래에서 환불권을 선점한 뒤 잠그고 본다.
         int totalWatched = playerProgressReadService.sumWatchedSecondsSincePaidEpisodes(
                 userId, payment.getPaidAt()); // 4화 이상 누적 시청 초 합
-        if (totalWatched > 0) { // 시청 이력이 있으면 환불 불가
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "콘텐츠를 시청한 경우 환불이 불가합니다."); // 400
+        if (totalWatched > 0) {
+            throw playedAfterPayment(); // 400
         }
-        // 환불권 선점: 정책 검증을 모두 통과한 뒤에 잡는다. 순서가 중요하다 — 정책으로 거절당한 요청까지
-        // 키를 태우면 그 결제는 나중의 정당한 환불도 영구히 막힌다(키는 결제당 하나뿐이고 반납 수단이 없다).
+        // 환불권 선점: 정책으로 거절당한 요청이 키를 태우면 그 결제는 나중의 정당한 환불도 영구히 막힌다(키는 결제당
+        // 하나뿐이고 반납 수단이 없다). 선점 뒤에 보는 재생 기록으로 거절할 때는 예외가 이 트랜잭션과 함께 키를 되돌린다.
         String refundKey = refundIdempotencyKey(paymentId);
         if (idempotencyKeyRepository.findByKeyValue(refundKey).isPresent()) { // 빠른 경로: 이미 선점된 환불
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 처리 중이거나 처리된 환불 요청입니다."); // 409
@@ -871,7 +874,21 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         } catch (DataIntegrityViolationException e) { // 동시 요청 경합에서 진 쪽
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 처리 중이거나 처리된 환불 요청입니다.", e); // 409(빠른 경로와 같은 응답)
         }
+        // 재생 주소 발급(PaidPlaybackService.record)과 같은 행을 잠근다. 발급이 먼저면 여기서 거절되고, 여기가 먼저면
+        // 발급 쪽이 커밋된 선점을 보고 거절한다. 락은 이 트랜잭션이 끝나면 풀려 환불 호출 동안 재생을 붙잡지 않는다.
+        userRepository.limitLockWait("5s");
+        paidPlaybackRepository.createIfAbsent(userId);
+        if (paidPlaybackRepository
+                .findByUserIdForUpdate(userId)
+                .filter(playback -> playback.isPlayedSince(payment.getPaidAt()))
+                .isPresent()) {
+            throw playedAfterPayment(); // 400
+        }
         return RefundTarget.of(payment);
+    }
+
+    private static ResponseStatusException playedAfterPayment() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제 후 4화 이상을 재생한 경우 환불이 불가합니다.");
     }
 
     /**
