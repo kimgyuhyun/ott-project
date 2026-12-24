@@ -902,7 +902,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 환불 반영(공통) — 결제를 REFUNDED 로 바꾸고, 그 결제가 구독에 준 것만 되돌린다.
      * - 구독에는 다른 결제로 낸 기간이 함께 들어 있을 수 있다. 통째로 해지하면 환불하지 않은 결제의 기간까지 사라진다.
      * - 기간을 준 결제(체크아웃·재청구): 그 결제의 플랜 기간만큼 뺀다. 남는 기간이 없으면 즉시 해지한다.
-     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다.
+     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 차액 뒤에 낸 다른 결제가 있으면 플랜도 그대로 둔다.
      * - 구독에 반영하지 않은 결제(UNAPPLIED_REFUND_PURPOSE)는 되돌릴 것이 없어 제외한다.
      * - 확정된 적 없는 결제(SUCCEEDED 가 아님)는 구독에 준 것이 없으므로 결제 상태만 바꾼다.
      *
@@ -967,6 +967,17 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (sub.getMembershipPlan().getPrice().getAmount()
                 <= previous.get().getPrice().getAmount()) {
             return; // 그사이 더 낮은 플랜으로 바뀌었다. 되돌리면 환불이 플랜을 올리게 된다
+        }
+        // 차액 뒤에 성공한 갱신·새 결제·다른 차액은 이 차액과 별개로 낸 돈이라, 플랜을 낮추면 그 결제로 산 것이 사라진다.
+        // 결과를 모르는 재청구도 차액 뒤에 시작했으면 올린 플랜 요금으로 나간 것이라 센다(먼저 시작했으면 올리기 전 요금이다).
+        boolean paidAgain =
+                paymentRepository
+                        .findSucceededOrRebillingAfter(payment.getUser().getId(), payment.getPaidAt())
+                        .stream()
+                        .anyMatch(later -> !isUnapplied(later.getId()));
+        if (paidAgain) {
+            log.info("차액 환불 - 이후 결제가 있어 플랜 유지, subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+            return;
         }
         sub.changePlanTo(previous.get());
         subscriptionRepository.save(sub);

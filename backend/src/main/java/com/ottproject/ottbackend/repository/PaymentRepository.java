@@ -28,6 +28,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> { // 결
 
     List<Payment> findByUser_IdAndStatus(Long userId, PaymentStatus status); // 환불 보정이 남은 유효 결제를 확인
 
+    // 차액 환불용: after 뒤에 성공한 결제와, after 뒤에 시작해 아직 결과를 모르는 재청구(RebillMerchantUid)
+    @Query("select p from Payment p where p.user.id = :userId and ("
+            + "(p.status = com.ottproject.ottbackend.enums.PaymentStatus.SUCCEEDED and p.paidAt > :after)"
+            + " or (p.status = com.ottproject.ottbackend.enums.PaymentStatus.PENDING"
+            + " and p.providerSessionId like 'rebill%' and p.createdAt > :after))")
+    List<Payment> findSucceededOrRebillingAfter(@Param("userId") Long userId, @Param("after") LocalDateTime after);
+
     // 대사 배치용: 특정 상태이면서 생성 시각이 구간 내인 결제 조회(오래된 PENDING 정리)
     List<Payment> findByStatusAndCreatedAtBetween(PaymentStatus status, LocalDateTime from, LocalDateTime to);
 

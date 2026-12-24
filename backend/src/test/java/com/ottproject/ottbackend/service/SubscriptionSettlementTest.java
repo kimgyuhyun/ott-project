@@ -1317,6 +1317,131 @@ class SubscriptionSettlementTest {
     }
 
     @Test
+    @DisplayName("프리미엄 요금으로 갱신된 달은 지난달 차액을 환불해도 프리미엄이다")
+    void refundingProrationAfterRenewal_keepsPlan() {
+        Long userId = subscriber("refund-after-renewal@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        expire(userId);
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("SUCCEEDED");
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("다시 낸 차액으로 얻은 프리미엄은 예전 차액을 환불해도 남고, 그 차액까지 환불하면 베이직으로 돌아간다")
+    void refundingOldProrationAfterSecondUpgrade_keepsPlan() {
+        Long userId = subscriber("refund-old-upgrade@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        completeProration(userId, first, "imp_1");
+        scheduleDowngrade(userId);
+        expire(userId);
+        recurringBillingService.runRecurringBilling();
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(basic);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, second, "imp_2");
+
+        refundByUser(userId, first);
+        assertThat(planCode(userId)).isEqualTo(premium);
+
+        refundByUser(userId, second);
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("구독이 끝난 뒤 새로 산 프리미엄은 예전 차액을 환불해도 프리미엄이다")
+    void refundingOldProrationAfterNewCheckout_keepsPlan() {
+        Long userId = subscriber("refund-after-repurchase@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        membershipCommandService.cancel(userId, null);
+        expire(userId);
+        confirmCheckout(ConfirmPath.CLIENT, userId, openCheckout(userId, premium));
+        assertThat(subscriptionRows(userId)).as("재현 전제: 새 구독").isEqualTo(2);
+
+        refundByUser(userId, proration);
+
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT p.code FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = ?"
+                                + " ORDER BY s.start_at DESC LIMIT 1",
+                        String.class,
+                        userId))
+                .isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("프리미엄 요금의 재청구 결과를 아직 모르면 차액을 환불해도 플랜을 낮추지 않는다")
+    void refundingProrationWhileRebillIsPending_keepsPlan() {
+        Long userId = subscriber("refund-pending-rebill@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        pendingRebill(userId);
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("차액보다 먼저 낸 결제나 먼저 시작한 재청구는 차액 환불로 플랜을 되돌리는 것을 막지 않는다")
+    void paymentsBeforeProration_doNotKeepPlan() {
+        Long userId = subscriber("refund-earlier-payments@example.com");
+        checkoutPayment(userId, "SUCCEEDED");
+        pendingRebill(userId);
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(premium);
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("구독에 반영하지 않고 환불하는 결제는 환불이 끝나기 전에도 세지 않아, 첫 차액을 환불하면 베이직으로 돌아간다")
+    void unappliedPaymentAfterProration_doesNotKeepPlan(boolean duplicateProration) {
+        Long userId = subscriber("refund-with-unapplied@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long later = duplicateProration ? prorationCheckout(userId, KEY_2) : openCheckout(userId, basic);
+        completeProration(userId, first, "imp_1");
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+        if (duplicateProration) {
+            completeProration(userId, later, "imp_2");
+        } else {
+            assertRefundConflict(catchThrowable(() -> confirmCheckout(ConfirmPath.CLIENT, userId, later)));
+        }
+        assertThat(paymentStatus(later)).as("재현 전제").isEqualTo("SUCCEEDED");
+
+        refundByUser(userId, first);
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    /** 사용자가 환불을 요청해 결제사가 접수했다 */
+    private void refundByUser(Long userId, Long paymentId) {
+        givenRefund(() -> {});
+        paymentCommandService.refundIfEligible(userId, paymentId);
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+    }
+
+    /** 이용 기간이 남은 채 청구일이 와서 재청구했지만 결제사 응답을 받지 못했다 */
+    private void pendingRebill(Long userId) {
+        jdbcTemplate.update(
+                "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMinutes(1),
+                userId);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
+    }
+
+    @Test
     @DisplayName("관리자 보정은 다른 결제로 낸 기간이 남은 구독과 차액만 환불된 구독을 해지하지 않는다")
     void adminRepair_keepsSubscriptionStillPaidFor() {
         Long partlyRefunded = subscriber("admin-partial@example.com");
