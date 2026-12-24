@@ -763,12 +763,13 @@ class SubscriptionSettlementTest {
                 "UPDATE idempotency_keys SET created_at = ? WHERE status = 'CLAIMED'",
                 LocalDateTime.now().minusMinutes(11));
 
-        given(paymentGateway.findRefundStatus("imp_2")).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
+        given(paymentGateway.findRefundStatus("imp_2", sessionId(second)))
+                .willReturn(PaymentGateway.RefundStatus.UNKNOWN);
         paymentReconciliationService.reconcileStaleRefundClaims();
         assertThat(refundClaimStatus(second)).as("판정 불가면 시도 기록을 유지한다").isEqualTo("CLAIMED");
         assertThat(refunds).hasValue(0);
 
-        given(paymentGateway.findRefundStatus("imp_2")).willReturn(actual);
+        given(paymentGateway.findRefundStatus("imp_2", sessionId(second))).willReturn(actual);
         paymentReconciliationService.reconcileStaleRefundClaims();
 
         assertThat(refunds).hasValue(actual == PaymentGateway.RefundStatus.NOT_REFUNDED ? 1 : 0);
@@ -1491,6 +1492,11 @@ class SubscriptionSettlementTest {
 
     private String paymentStatus(Long paymentId) {
         return jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?", String.class, paymentId);
+    }
+
+    private String sessionId(Long paymentId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT provider_session_id FROM payments WHERE id = ?", String.class, paymentId);
     }
 
     /** 사용자의 유일한 구독 행. 행이 둘 이상이면 예외로 실패한다. */

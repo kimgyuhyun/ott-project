@@ -131,26 +131,32 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
     /**
      * 환불 여부 역조회 — GET /payments/{imp_uid}
      *
-     * 왜 findPaymentBySessionId 를 재사용하지 않는가
-     * - 그쪽은 catch (Exception) → found=false 로 모든 조회 실패를 삼킨다. 여기서 그렇게 하면
-     *   네트워크 오류가 "환불 안 나감"으로 읽혀 선점이 풀리고 이중 환불이 난다.
-     * - 그쪽은 imp_uid 가 없는 PENDING 결제용이라 merchant_uid 로 친다. 환불 경로는 imp_uid 를
-     *   이미 들고 있으므로 단건 조회가 맞다.
+     * 환불 경로는 imp_uid 를 이미 들고 있으므로 단건 조회가 먼저다. 카카오페이 테스트 채널 결제는 단건 조회가 404 라
+     * (verifyPayment 와 같은 이유) 그때만 merchant_uid 로 다시 찾는다.
      *
      * 아임포트는 환불을 status="cancelled" 로 표현한다. 판정할 수 없는 모든 경우가 UNKNOWN 이다.
      */
     @Override
-    public RefundStatus findRefundStatus(String providerPaymentId) {
+    public RefundStatus findRefundStatus(String providerPaymentId, String merchantUid) {
         if (providerPaymentId == null || providerPaymentId.isBlank()) {
             return RefundStatus.UNKNOWN; // 조회할 식별자가 없다
         }
         try {
             // 순수 조회라 401 이면 토큰을 새로 받아 한 번 다시 부른다
-            ResponseEntity<java.util.Map> response = callWithTokenRetryingOnce(token -> rest.exchange(
-                    apiBase + "/payments/" + providerPaymentId,
-                    HttpMethod.GET,
-                    new HttpEntity<>(bearer(token)),
-                    java.util.Map.class));
+            ResponseEntity<java.util.Map> response = callWithTokenRetryingOnce(token -> {
+                try {
+                    return rest.exchange(
+                            apiBase + "/payments/" + providerPaymentId,
+                            HttpMethod.GET,
+                            new HttpEntity<>(bearer(token)),
+                            java.util.Map.class);
+                } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
+                    return null; // 여기서 잡아야 토큰 발급의 404 가 섞이지 않는다
+                }
+            });
+            if (response == null) {
+                return findRefundStatusByMerchantUid(providerPaymentId, merchantUid);
+            }
             if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
                 log.warn("환불 역조회 응답 비정상 - imp_uid: {}, status: {}", providerPaymentId, response.getStatusCode());
                 return RefundStatus.UNKNOWN;
@@ -169,6 +175,28 @@ public class ImportPaymentGateway implements PaymentGateway { // IMPORT 구현 �
             log.warn("환불 역조회 실패 - imp_uid: {}", providerPaymentId, e);
             return RefundStatus.UNKNOWN;
         }
+    }
+
+    /**
+     * 단건 조회가 404 인 결제의 환불 여부를 merchant_uid 로 판정한다.
+     * - 같은 imp_uid 의 기록이 취소면 환불됨, 승인이면 환불 안 됨이다. 기록 없음, 조회 실패, 다른 imp_uid, 그 밖의 상태는
+     *   모두 UNKNOWN 이다.
+     */
+    private RefundStatus findRefundStatusByMerchantUid(String impUid, String merchantUid) {
+        if (merchantUid == null || merchantUid.isBlank()) {
+            return RefundStatus.UNKNOWN;
+        }
+        ReconcileResult r = findPaymentBySessionId(merchantUid);
+        if (r.found && impUid.equals(r.providerPaymentId)) {
+            if (r.status == ReconcileStatus.CANCELLED) {
+                return RefundStatus.REFUNDED;
+            }
+            if (r.status == ReconcileStatus.PAID) {
+                return RefundStatus.NOT_REFUNDED;
+            }
+        }
+        log.warn("환불 역조회 판정 불가 - imp_uid: {}, merchant_uid: {}, status: {}", impUid, merchantUid, r.status);
+        return RefundStatus.UNKNOWN;
     }
 
     @Override

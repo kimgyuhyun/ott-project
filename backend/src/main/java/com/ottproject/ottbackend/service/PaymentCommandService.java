@@ -868,8 +868,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         } catch (DataIntegrityViolationException e) { // 동시 요청 경합에서 진 쪽
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 처리 중이거나 처리된 환불 요청입니다.", e); // 409(빠른 경로와 같은 응답)
         }
-        return new RefundTarget(
-                payment.getProviderPaymentId(), payment.getPrice().getAmount());
+        return RefundTarget.of(payment);
     }
 
     /**
@@ -1003,7 +1002,14 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 환불 대상 — 트랜잭션 밖에서 환불 API 를 부르기 위해 결제에서 뽑아둔 값들.
      * - 트랜잭션이 닫힌 뒤에 쓰이므로 엔티티를 그대로 들고 나가지 않는다(지연 로딩 필드 접근 방지).
      */
-    public record RefundTarget(String providerPaymentId, long amount) {}
+    public record RefundTarget(String providerPaymentId, String providerSessionId, long amount) {
+        static RefundTarget of(Payment payment) {
+            return new RefundTarget(
+                    payment.getProviderPaymentId(),
+                    payment.getProviderSessionId(),
+                    payment.getPrice().getAmount());
+        }
+    }
 
     /**
      * 환불 멱등키 — 결제 1건당 정확히 하나.
@@ -1070,7 +1076,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             return false;
         }
         // 2단계: 트랜잭션 밖에서 환불 여부 역조회
-        PaymentGateway.RefundStatus status = paymentGateway.findRefundStatus(target.providerPaymentId());
+        PaymentGateway.RefundStatus status =
+                paymentGateway.findRefundStatus(target.providerPaymentId(), target.providerSessionId());
         switch (status) {
             case NOT_REFUNDED -> {
                 if (idempotencyKeyRepository
@@ -1117,11 +1124,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      */
     @Transactional(readOnly = true)
     public RefundTarget loadRefundTarget(Long paymentId) {
-        return paymentRepository
-                .findById(paymentId)
-                .map(p ->
-                        new RefundTarget(p.getProviderPaymentId(), p.getPrice().getAmount()))
-                .orElse(null);
+        return paymentRepository.findById(paymentId).map(RefundTarget::of).orElse(null);
     }
 
     /**
