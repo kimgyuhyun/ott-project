@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto;
 import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
@@ -554,6 +555,83 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 일반 결제 확정으로 들어온 전용 경로 결제 =====
+
+    @Test
+    @DisplayName("차액 결제는 일반 결제 확정으로 처리되지 않고, 전용 확정은 그대로 된다")
+    void prorationIsRejectedByCheckoutConfirm() {
+        Long userId = subscriber("proration-confirm@example.com");
+        Long paymentId = prorationCheckout(userId);
+        Map<String, Object> before = subscription(userId);
+        LocalDateTime endBefore = endAt(userId);
+
+        assertThat(checkoutConfirmStatus(userId, paymentId)).isEqualTo(400);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("PENDING");
+        assertThat(subscription(userId)).isEqualTo(before);
+
+        completeProration(userId, paymentId, "imp_1");
+
+        assertThat(checkoutConfirmStatus(userId, paymentId)).as("이미 확정된 차액").isEqualTo(400);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(endAt(userId)).isEqualTo(endBefore);
+    }
+
+    @Test
+    @DisplayName("재청구 결제는 일반 결제 확정으로 처리되지 않는다")
+    void rebillIsRejectedByCheckoutConfirm() {
+        Long userId = expiredSubscriber("rebill-confirm@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Map<String, Object> before = subscription(userId);
+
+        assertThat(checkoutConfirmStatus(userId, rebillPayment(userId))).isEqualTo(400);
+
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("PENDING");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 차액 결제 서비스 값 =====
+
+    @ParameterizedTest
+    @ValueSource(strings = {"kakao\",\"currentPlanCode\":\"PREMIUM", "kakao\"", "없는결제사"})
+    @DisplayName("차액 결제의 결제 서비스가 목록에 없으면 400 이고 결제를 만들지 않는다")
+    void prorationCheckoutRejectsUnknownPaymentService(String paymentService) {
+        Long userId = subscriber("unknown-service@example.com");
+        ProrationPaymentRequestDto request = prorationRequest(KEY_1);
+        request.setPaymentService(paymentService);
+
+        assertThat(checkoutStatus(userId, request)).isEqualTo(400);
+
+        assertThat(prorationPayments()).isZero();
+        verify(paymentGateway, never()).prepare(any(), anyLong());
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "null",
+            value = {
+                "null, kakaopay.TC0ONETIME",
+                "' ', kakaopay.TC0ONETIME",
+                "kakao, kakaopay.TC0ONETIME",
+                "' Toss ', tosspay.TC0ONETIME",
+                "nice, nice.TC0ONETIME"
+            })
+    @DisplayName("결제 서비스는 결제창만 정하고, 결제에 저장되는 정보는 어느 서비스든 같다")
+    void paymentServiceOnlySelectsCheckoutWindow(String paymentService, String expectedPg) {
+        Long userId = subscriber("known-service@example.com");
+        ProrationPaymentRequestDto request = prorationRequest(KEY_1);
+        request.setPaymentService(paymentService);
+
+        Map<String, Object> response = prorationPaymentService.createProrationCheckout(userId, request);
+
+        assertThat(response.get("pg")).isEqualTo(expectedPg);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT metadata FROM payments WHERE id = ?", String.class, response.get("paymentId")))
+                .isEqualTo("{\"type\":\"proration\",\"currentPlanCode\":\"%s\",\"targetPlanCode\":\"%s\"}"
+                        .formatted(basic, premium));
+    }
+
     // ===== 차액 결제 이중 납부 =====
 
     @Test
@@ -1043,6 +1121,72 @@ class SubscriptionSettlementTest {
         assertThat(subscription(prorationRefunded).get("status")).isEqualTo("ACTIVE");
     }
 
+    // ===== 다른 사용자의 해지 키와 환불 =====
+
+    @Test
+    @DisplayName("다른 사용자의 해지 키가 환불 키와 같은 문자열이어도 환불되고, 같은 환불을 다시 요청해도 한 번만 나간다")
+    void othersCancelKeyDoesNotBlockRefund() {
+        Long ownerId = subscriber("refund-owner@example.com");
+        Long paymentId = checkoutPayment(ownerId, "SUCCEEDED");
+        givenRefund(() -> {});
+        membershipCommandService.cancel(
+                subscriber("refund-other@example.com"), cancelRequest("payment.refund:" + paymentId));
+
+        paymentCommandService.refundIfEligible(ownerId, paymentId);
+        Throwable again = catchThrowable(() -> paymentCommandService.refundIfEligible(ownerId, paymentId));
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(again).isInstanceOf(ResponseStatusException.class);
+        verify(paymentGateway, times(1)).issueRefund("imp_1", BASIC_PRICE);
+    }
+
+    @Test
+    @DisplayName("다른 사용자의 해지 키가 환불 키와 같은 문자열이어도 두 번 낸 차액은 환불된다")
+    void othersCancelKeyDoesNotBlockDuplicateProrationRefund() {
+        Long ownerId = subscriber("duplicate-owner@example.com");
+        Long first = prorationCheckout(ownerId, KEY_1);
+        Long second = prorationCheckout(ownerId, KEY_2);
+        completeProration(ownerId, first, "imp_1");
+        givenRefund(() -> {});
+        membershipCommandService.cancel(
+                subscriber("duplicate-other@example.com"), cancelRequest("payment.refund:" + second));
+
+        completeProration(ownerId, second, "imp_2");
+
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+    }
+
+    @Test
+    @DisplayName("두 사용자가 같은 해지 키를 보내도 각자의 구독이 해지 예약된다")
+    void sameCancelKeyOfTwoUsers_cancelsBoth() {
+        Long first = subscriber("same-key-1@example.com");
+        Long second = subscriber("same-key-2@example.com");
+
+        membershipCommandService.cancel(first, cancelRequest(KEY_1));
+        membershipCommandService.cancel(second, cancelRequest(KEY_1));
+
+        assertThat(subscription(first).get("cancel_at_period_end")).isEqualTo(true);
+        assertThat(subscription(second).get("cancel_at_period_end")).isEqualTo(true);
+    }
+
+    @Test
+    @DisplayName("해지 키는 150자까지 받고, 넘으면 400 이며 구독을 바꾸지 않는다")
+    void cancelKeyLengthIsLimited() {
+        Long userId = subscriber("long-key@example.com");
+        Map<String, Object> before = subscription(userId);
+
+        Throwable tooLong =
+                catchThrowable(() -> membershipCommandService.cancel(userId, cancelRequest("k".repeat(151))));
+
+        assertThat(tooLong).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) tooLong).getStatusCode().value()).isEqualTo(400);
+        assertThat(subscription(userId)).isEqualTo(before);
+
+        membershipCommandService.cancel(userId, cancelRequest("k".repeat(150)));
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
+    }
+
     // ===== 만료 직후 재결제 =====
 
     @Test
@@ -1225,6 +1369,20 @@ class SubscriptionSettlementTest {
         Throwable thrown = catchThrowable(() -> completeProration(userId, paymentId, "imp_1"));
         assertThat(thrown).isInstanceOf(ResponseStatusException.class);
         return ((ResponseStatusException) thrown).getStatusCode().value();
+    }
+
+    /** 결제사 재검증을 통과하는 결제를 일반 결제 확정으로 보냈을 때의 응답 상태 */
+    private int checkoutConfirmStatus(Long userId, Long paymentId) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        Throwable thrown = catchThrowable(() -> paymentCommandService.completePayment(userId, paymentId, "imp_1"));
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        return ((ResponseStatusException) thrown).getStatusCode().value();
+    }
+
+    private MembershipCancelMembershipRequestDto cancelRequest(String key) {
+        MembershipCancelMembershipRequestDto request = new MembershipCancelMembershipRequestDto();
+        request.idempotencyKey = key;
+        return request;
     }
 
     private void assertRefundNotice(Map<String, Object> response, Long paymentId) {

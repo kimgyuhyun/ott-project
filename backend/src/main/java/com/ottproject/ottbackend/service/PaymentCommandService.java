@@ -1280,6 +1280,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (!payment.getUser().getId().equals(userId)) { // 소유자 검증
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "본인 결제만 확정할 수 있습니다."); // 403
         }
+        // 차액과 재청구는 구독에 반영하는 규칙이 체크아웃과 달라 각자의 전용 경로에서만 확정한다.
+        if (isProration(payment) || RebillMerchantUid.isRebill(payment.getProviderSessionId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "일반 결제 확정으로 처리할 수 없는 결제입니다."); // 400
+        }
         if (payment.getStatus() == PaymentStatus.SUCCEEDED) { // 이미 확정됨(멱등)
             return null;
         }

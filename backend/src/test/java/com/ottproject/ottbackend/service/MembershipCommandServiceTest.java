@@ -112,7 +112,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 멱등 - 같은 키로 다시 오면 아무것도 하지 않는다(중복 메일 방지)")
     void cancelIsIdempotent() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.of(mock(IdempotencyKey.class)));
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.of(mock(IdempotencyKey.class)));
 
         service.cancel(1L, cancelReq("key-1"));
 
@@ -122,7 +123,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 - 멱등키를 처리 '전에' 선삽입한다(제약이 동시 요청을 판정해야 하므로)")
     void cancelInsertsIdempotencyKeyBeforeProcessing() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.empty());
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.empty());
         given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
                 .willReturn(List.of(sub));
 
@@ -138,7 +140,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 - 멱등키 선삽입이 제약에 걸리면 중복 요청으로 보고 중단한다(메일 재발송 없음)")
     void cancelStopsWhenIdempotencyKeyAlreadyClaimed() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.empty()); // 빠른 경로는 통과
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.empty()); // 빠른 경로는 통과
         given(idempotencyKeyRepository.saveAndFlush(any(IdempotencyKey.class)))
                 .willThrow(new DataIntegrityViolationException("ux_idempotency_key")); // 경합에서 진 쪽
 

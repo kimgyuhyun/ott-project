@@ -131,13 +131,26 @@ public class MembershipCommandService {
         currentSubscription.clearScheduledPlanChange();
     }
 
+    private static final int MAX_CANCEL_KEY_LENGTH = 150; // 접두어와 사용자 번호를 붙여도 key_value(191자)에 들어간다
+
+    /**
+     * 해지 멱등키의 저장 값. idempotency_keys 는 환불·웹훅과 함께 쓰는 표라, 클라이언트가 보낸 값을 그대로 저장하면
+     * 다른 용도나 다른 사용자의 키와 겹칠 수 있다. 용도와 사용자 번호를 붙여 본인의 해지끼리만 겹치게 한다.
+     */
+    private static String cancelIdempotencyKey(Long userId, String clientKey) {
+        if (clientKey.length() > MAX_CANCEL_KEY_LENGTH) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "멱등키는 150자 이하여야 합니다.");
+        }
+        return "membership.cancel:" + userId + ":" + clientKey;
+    }
+
     /**
      * 구독 해지
      * - 유효한 ACTIVE는 말일 해지, PAST_DUE는 즉시 해지
      */
     public void cancel(Long userId, com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto req) {
         String idempotencyKey = (req != null && req.idempotencyKey != null && !req.idempotencyKey.isBlank())
-                ? req.idempotencyKey.trim()
+                ? cancelIdempotencyKey(userId, req.idempotencyKey.trim())
                 : null; // 멱등 키(선택 입력)
 
         if (idempotencyKey != null) {
