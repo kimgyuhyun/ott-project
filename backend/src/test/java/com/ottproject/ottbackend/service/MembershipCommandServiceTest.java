@@ -34,6 +34,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
@@ -351,6 +353,25 @@ class MembershipCommandServiceTest {
         assertThat(latest.getStartAt()).isEqualTo(latestStart);
         assertThat(latest.getEndAt()).isEqualTo(latestEnd.plusMonths(1));
         assertThat(latest.getNextBillingAt()).isEqualTo(latestEnd.plusMonths(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("구독 - 다른 플랜을 이용 중이면(무기한 구독 포함) 반영하지 않고 구독을 그대로 둔다")
+    void subscribeWithOtherPlanWhileActiveIsNotApplied(boolean unlimited) {
+        LocalDateTime end = unlimited ? null : LocalDateTime.now().plusDays(10);
+        MembershipPlan premium = plan("PREMIUM", 14900L, 1);
+        MembershipSubscription latest = MembershipSubscription.createSubscription(
+                User.reference(1L), premium, LocalDateTime.now().minusDays(20), end);
+        givenUserLock();
+        given(planRepository.findByCode("BASIC")).willReturn(Optional.of(plan("BASIC", 9900L, 1)));
+        given(subscriptionRepository.findTopByUser_IdOrderByStartAtDesc(1L)).willReturn(Optional.of(latest));
+
+        assertThat(service.subscribe(1L, subscribeReq("BASIC"))).isFalse();
+
+        verify(subscriptionRepository, never()).save(any());
+        assertThat(latest.getMembershipPlan()).isSameAs(premium);
+        assertThat(latest.getEndAt()).isEqualTo(end);
     }
 
     @Test

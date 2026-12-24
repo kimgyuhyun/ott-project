@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import styles from "./success.module.css";
 import { completePayment, checkPaymentStatus } from "@/lib/api/membership";
 import { processProrationPayment } from "@/lib/api/proration";
+import { resolveConfirmOutcome } from "@/lib/paymentConfirmation";
 
 // 모바일 결제(m_redirect_url)는 결제창 콜백이 실행되지 않으므로,
 // 이 페이지가 리다이렉트 파라미터(paymentId/type/imp_uid)로 확정 API를 직접 호출한다.
@@ -51,7 +52,20 @@ function PaymentSuccessContent() {
             return;
           }
         } else {
-          await completePayment(id, impUid);
+          const outcome = await resolveConfirmOutcome(
+            () => completePayment(id, impUid),
+            async () => (await checkPaymentStatus(id)).status,
+            { attempts: 1 },
+          );
+          if (outcome.status !== "SUCCEEDED") {
+            setErrorMessage(
+              outcome.status === "NOT_APPLIED"
+                ? outcome.message
+                : "결제 확정에 실패했습니다. 잠시 후 멤버십 상태를 확인해주세요.",
+            );
+            setConfirmState("error");
+            return;
+          }
         }
         setConfirmState("success");
       } catch {

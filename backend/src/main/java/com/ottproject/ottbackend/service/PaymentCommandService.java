@@ -264,12 +264,12 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         log.info("결제 성공 웹훅 처리 - paymentId: {}", payment.getId());
         // processPaymentSuccess 대신 applyWebhookEvent를 직접 호출하여 일관성 보장
         // self 경유: processWebhook 에는 트랜잭션이 없으므로 여기서 프록시를 타야 경계가 생긴다.
-        self.applyWebhookEvent(payment.getId(), event);
-        // 확정 트랜잭션 밖에서 빌링키를 확인한다. 이미 다른 경로가 확정한 결제여도 그대로 진행한다 —
-        // 클라 확정이나 대사가 결제수단을 남기지 못했다면 뒤늦은 웹훅이 여기서 복구한다.
+        boolean confirmedNow = self.applyWebhookEvent(payment.getId(), event);
+        // 이미 다른 경로가 확정한 결제여도 그대로 진행한다 — 클라 확정이나 대사가 결제수단을 남기지 못했다면
+        // 뒤늦은 웹훅이 여기서 복구한다.
         // 재청구 결제는 청구할 때 이미 결제수단을 들고 있으므로 물어볼 필요가 없다.
         if (!RebillMerchantUid.isRebill(payment.getProviderSessionId())) {
-            self.attachBillingKeyIfIssued(payment.getId(), payment.getUser().getId());
+            finishConfirmedCheckout(payment.getId(), payment.getUser().getId(), confirmedNow);
         }
     }
 
@@ -666,16 +666,18 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 웹훅 반영(멱등)
      * - 자기 트랜잭션 안에서 실행된다(processWebhook 은 트랜잭션을 열지 않는다).
      *   여기 도달하기 전에 PG 선재검증이 끝나 있으므로, 이 트랜잭션 안에는 외부 호출이 없다.
+     *
+     * @return 이 호출이 체크아웃 결제를 성공으로 확정했으면 true
      */
     @Transactional
-    public void applyWebhookEvent(Long paymentId, PaymentWebhookEventDto event) { // 웹훅 반영
+    public boolean applyWebhookEvent(Long paymentId, PaymentWebhookEventDto event) { // 웹훅 반영
         if (paymentId == null || event == null) { // 유효성 검사
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "잘못된 요청입니다."); // 400
         }
         if (event.eventId != null
                 && !event.eventId.isBlank() // 이벤트 멱등키
                 && idempotencyKeyRepository.findByKeyValue(event.eventId).isPresent()) { // 중복 확인
-            return; // 이미 처리됨
+            return false; // 이미 처리됨
         }
         userRepository.limitLockWait("5s"); // 이 트랜잭션의 락 대기 상한. 결제 행과 뒤이은 구독 행에 함께 걸린다
         // 락을 잡고 읽는다. eventId 멱등키는 "같은 웹훅의 재전송"만 막을 뿐,
@@ -735,7 +737,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                             : payment.getPrice().getAmount(),
                     ts,
                     ts);
-            return;
+            return false;
         }
 
         // 정기결제 재청구는 원래 구독에 반영해야 한다. 아래 분기는 체크아웃 전제라 성공이면 새 구독을 만들고,
@@ -745,12 +747,12 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                         || event.status == PaymentStatus.FAILED
                         || event.status == PaymentStatus.CANCELED)) {
             recurringBillingService.applyRebillWebhook(payment, event, ts);
-            return;
+            return false;
         }
 
         if (event.status == PaymentStatus.SUCCEEDED) { // 성공
             // 공통 확정 로직으로 수렴(웹훅·클라이언트 확정·대사 배치가 동일 경로 사용, 멱등)
-            markSucceededAndProvision(payment, event.providerPaymentId, event.receiptUrl, ts);
+            return markSucceededAndProvision(payment, event.providerPaymentId, event.receiptUrl, ts);
 
         } else if (event.status == PaymentStatus.FAILED) { // 실패
             payment.applyGatewayFailure(ts); // 상태 + 실패 시각
@@ -771,6 +773,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         } else { // 방어
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 이벤트 상태입니다."); // 400
         }
+        return false;
     }
 
     /**
@@ -899,7 +902,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 환불 반영(공통) — 결제를 REFUNDED 로 바꾸고, 그 결제가 구독에 준 것만 되돌린다.
      * - 구독에는 다른 결제로 낸 기간이 함께 들어 있을 수 있다. 통째로 해지하면 환불하지 않은 결제의 기간까지 사라진다.
      * - 기간을 준 결제(체크아웃·재청구): 그 결제의 플랜 기간만큼 뺀다. 남는 기간이 없으면 즉시 해지한다.
-     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 단, 반영하지 못한 차액의 환불은 되돌릴 것이 없어 제외한다.
+     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다.
+     * - 구독에 반영하지 않은 결제(UNAPPLIED_REFUND_PURPOSE)는 되돌릴 것이 없어 제외한다.
      * - 확정된 적 없는 결제(SUCCEEDED 가 아님)는 구독에 준 것이 없으므로 결제 상태만 바꾼다.
      *
      * 호출자는 payments 행을 잠근 채로 들어와야 한다. 환불 통지는 API 확정·웹훅·대사로 여러 번 오고, 한 번만 빼는
@@ -909,11 +913,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (payment.getStatus() == PaymentStatus.REFUNDED) { // 이미 반영됨
             return;
         }
-        boolean provisioned = payment.getStatus() == PaymentStatus.SUCCEEDED
-                && idempotencyKeyRepository
-                        .findByKeyValue(refundIdempotencyKey(payment.getId()))
-                        .filter(PaymentCommandService::isUnappliedProrationRefund)
-                        .isEmpty();
+        boolean provisioned = payment.getStatus() == PaymentStatus.SUCCEEDED && !isUnapplied(payment.getId());
         payment.applyGatewayRefund(refundedAmount, refundedAt); // 상태 + 환불 금액 + 환불 시각
         paymentRepository.save(payment);
         if (provisioned) {
@@ -1024,28 +1024,37 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     public static final String REFUND_KEY_PURPOSE = "payment.refund";
 
     /**
-     * 구독에 반영하지 못한 차액(이중 납부, 구독 종료 뒤 납부) 환불의 용도 값. 키 값은 사용자 환불과 같은 규칙(결제당 하나)이라
-     * 둘 중 하나만 나가고, 용도로 갈리는 것은 뒤처리다: 구독을 바꾸지 않고, 환불이 나가지 않았으면 대사가 선점을 푸는 대신
-     * 다시 환불한다. 문자열은 idempotency_keys 에 저장되는 값이라, 바꾸면 이미 커밋된 시도를 대사가 찾지 못한다.
+     * 구독에 반영하지 않은 결제(차액 이중 납부, 구독 종료 뒤 낸 차액, 이용 중인 멤버십과 다른 플랜의 결제) 환불의 용도 값.
+     * 키 값은 사용자 환불과 같은 규칙(결제당 하나)이라 둘 중 하나만 나가고, 용도로 갈리는 것은 뒤처리다: 구독을 바꾸지 않고,
+     * 환불이 나가지 않았으면 대사가 선점을 푸는 대신 다시 환불한다. 문자열은 idempotency_keys 에 저장되는 값이라, 바꾸면 이미
+     * 커밋된 시도를 대사가 찾지 못한다.
      */
-    public static final String UNAPPLIED_PRORATION_REFUND_PURPOSE = "payment.refund.duplicate-proration";
+    public static final String UNAPPLIED_REFUND_PURPOSE = "payment.refund.duplicate-proration";
 
-    /** 반영하지 못한 차액의 환불 시도. 결제 확정과 같은 트랜잭션에서 저장하고, 커밋된 뒤 refundUnappliedProration 을 부른다. */
-    static IdempotencyKey unappliedProrationRefundClaim(Long paymentId, LocalDateTime now) {
+    /** 반영하지 않은 결제의 환불 시도. 결제 확정과 같은 트랜잭션에서 저장하고, 커밋된 뒤 refundUnapplied 를 부른다. */
+    static IdempotencyKey unappliedRefundClaim(Long paymentId, LocalDateTime now) {
         return IdempotencyKey.createClaimedIdempotencyKey(
-                refundIdempotencyKey(paymentId), UNAPPLIED_PRORATION_REFUND_PURPOSE, now);
+                refundIdempotencyKey(paymentId), UNAPPLIED_REFUND_PURPOSE, now);
     }
 
-    static boolean isUnappliedProrationRefund(IdempotencyKey key) {
-        return UNAPPLIED_PRORATION_REFUND_PURPOSE.equals(key.getPurpose());
+    static boolean isUnappliedRefund(IdempotencyKey key) {
+        return UNAPPLIED_REFUND_PURPOSE.equals(key.getPurpose());
+    }
+
+    /** 확정했지만 구독에 반영하지 않아 환불하는(또는 이미 환불한) 결제인가. 결제 상태만으로는 알 수 없다. */
+    private boolean isUnapplied(Long paymentId) {
+        return idempotencyKeyRepository
+                .findByKeyValue(refundIdempotencyKey(paymentId))
+                .filter(PaymentCommandService::isUnappliedRefund)
+                .isPresent();
     }
 
     /**
-     * 반영하지 못한 차액의 환불 실행 — 환불 시도(unappliedProrationRefundClaim)가 커밋된 뒤에만 부른다.
+     * 반영하지 않은 결제의 환불 실행 — 환불 시도(unappliedRefundClaim)가 커밋된 뒤에만 부른다.
      * - 예외가 나면 시도는 CLAIMED 로 남고, 환불 선점 대사가 역조회한 뒤 다시 부르거나 확정한다.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED) // 환불 호출이 트랜잭션 안에 들어가지 않게 한다
-    public void refundUnappliedProration(Long paymentId) {
+    public void refundUnapplied(Long paymentId) {
         RefundTarget target = self.loadRefundTarget(paymentId);
         PaymentGateway.RefundResult rr = paymentGateway.issueRefund(target.providerPaymentId(), target.amount());
         self.confirmRefunded(paymentId, target.amount(), rr.refundedAt != null ? rr.refundedAt : LocalDateTime.now());
@@ -1059,7 +1068,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      *   키만 남는다. 키에는 TTL 도 반납 경로도 없어 그 결제는 API 로 다시 환불할 수 없었다.
      * - 그렇다고 실패를 곧바로 "환불 안 나감"으로 볼 수는 없다. 타임아웃은 나갔을 수도 있어서,
      *   풀어주면 이중 환불이 된다. 그래서 푸는 판단을 게이트웨이 역조회에 맡긴다.
-     * - 반영하지 못한 차액의 환불(UNAPPLIED_PRORATION_REFUND_PURPOSE)은 환불이 나가지 않았으면 풀지 않고 다시 환불한다.
+     * - 반영하지 않은 결제의 환불(UNAPPLIED_REFUND_PURPOSE)은 환불이 나가지 않았으면 풀지 않고 다시 환불한다.
      *
      * @return 선점을 정리했으면 true(해제·재환불·확정), 판정 불가로 그대로 두었으면 false
      */
@@ -1080,13 +1089,10 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 paymentGateway.findRefundStatus(target.providerPaymentId(), target.providerSessionId());
         switch (status) {
             case NOT_REFUNDED -> {
-                if (idempotencyKeyRepository
-                        .findByKeyValue(refundKeyValue)
-                        .filter(PaymentCommandService::isUnappliedProrationRefund)
-                        .isPresent()) {
-                    // 반영하지 못한 차액의 환불은 서비스가 돌려주기로 한 돈이라 다시 요청할 사용자가 없다. 풀지 않고 여기서 다시 환불한다.
+                if (isUnapplied(paymentId)) {
+                    // 반영하지 않은 결제의 환불은 서비스가 돌려주기로 한 돈이라 다시 요청할 사용자가 없다. 풀지 않고 여기서 다시 환불한다.
                     // 또 실패하면 예외로 빠져 판정 불가로 세어지고, 선점이 남아 다음 주기가 이어받는다.
-                    self.refundUnappliedProration(paymentId);
+                    self.refundUnapplied(paymentId);
                     return true;
                 }
                 // 환불이 나가지 않았음이 확인됐다 → 선점을 지워 재환불을 열어준다.
@@ -1159,16 +1165,22 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     /**
      * 결제 성공 확정 + 멤버십 지급 (공통 확정 로직)
      * - 웹훅 / 클라이언트 확정 / 대사 배치가 모두 이 메서드로 수렴한다.
-     * - 멱등: 이미 SUCCEEDED면 아무 것도 하지 않아 중복 지급을 방지한다.
+     * - 멱등: 이미 확정된 결제(SUCCEEDED, 그 뒤 환불된 REFUNDED)면 아무 것도 하지 않아 중복 지급을 방지한다.
+     * - 이용 중인 멤버십과 다른 플랜의 결제면 구독에 반영하지 않고 전액 환불 시도만 함께 커밋한다. 환불 호출은 호출자가
+     *   커밋 뒤에 finishConfirmedCheckout 으로 한다.
      *
      * ⚠ 호출자는 반드시 payments 행을 잠근 채로 들어와야 한다(findByIdForUpdate).
      * - 아래 가드는 "조회 후 분기"라, 잠그지 않고 읽은 상태로 판정하면 동시 요청 둘 다 통과한다.
      *   락이 없으면 이 메서드는 멱등하지 않다. 락을 잡는 자리는 confirmSucceeded 와 applyWebhookEvent 다.
+     *
+     * @return 이 호출이 확정했으면 true, 이미 확정된 결제라 아무것도 하지 않았으면 false
      */
-    private void markSucceededAndProvision(
+    private boolean markSucceededAndProvision(
             Payment payment, String providerPaymentId, String receiptUrl, LocalDateTime paidAt) {
-        if (payment.getStatus() == PaymentStatus.SUCCEEDED) { // 이미 확정됨(멱등, 락 아래에서 재확인된 상태)
-            return; // 재지급 방지
+        // 이미 확정됨(멱등, 락 아래에서 재확인된 상태). REFUNDED 도 본다: 승인을 확인한 뒤 락을 얻기 전에 다른 경로가
+        // 확정과 환불까지 끝냈을 수 있다.
+        if (payment.getStatus() == PaymentStatus.SUCCEEDED || payment.getStatus() == PaymentStatus.REFUNDED) {
+            return false; // 재지급 방지
         }
         // 상태·결제시각·완료시각·외부 결제 ID 를 한 번에 확정(영수증은 있을 때만 갱신 — 클라 경로는 null일 수 있음)
         payment.applyGatewaySuccess(providerPaymentId, receiptUrl, paidAt);
@@ -1192,7 +1204,14 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         try {
             MembershipSubscribeRequestDto subscribeDto = new MembershipSubscribeRequestDto();
             subscribeDto.planCode = payment.getMembershipPlan().getCode();
-            membershipCommandService.subscribe(payment.getUser().getId(), subscribeDto);
+            if (!membershipCommandService.subscribe(payment.getUser().getId(), subscribeDto)) {
+                idempotencyKeyRepository.save(unappliedRefundClaim(payment.getId(), LocalDateTime.now()));
+                log.warn(
+                        "다른 플랜 이용 중 결제 - 전액 환불 예정, userId: {}, paymentId: {}",
+                        payment.getUser().getId(),
+                        payment.getId());
+                return true; // 영수증 이벤트는 남기지 않는다
+            }
             log.info(
                     "멤버십 구독 생성 완료 - userId: {}, planCode: {}", payment.getUser().getId(), subscribeDto.planCode);
         } catch (ResponseStatusException e) {
@@ -1235,6 +1254,39 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                     e.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
         }
+        return true;
+    }
+
+    /**
+     * 확정된 체크아웃 결제의 마무리 — 세 확정 경로가 확정 트랜잭션이 닫힌 뒤에 부른다(둘 다 외부 호출이다).
+     * - 구독에 반영한 결제: 빌링키를 확인해 저장 결제수단으로 등록한다.
+     * - 반영하지 않은 결제: 확정한 쪽만 환불을 부른다. 실패인지 결과를 모르는 것인지 여기서 가릴 수 없으므로, 예외가 나면
+     *   커밋된 시도를 환불 선점 대사가 이어받는다.
+     *
+     * @return 구독에 반영한 결제면 true
+     */
+    private boolean finishConfirmedCheckout(Long paymentId, Long userId, boolean confirmedNow) {
+        if (!isUnapplied(paymentId)) {
+            self.attachBillingKeyIfIssued(paymentId, userId);
+            return true;
+        }
+        if (confirmedNow) {
+            try {
+                self.refundUnapplied(paymentId);
+            } catch (Exception e) {
+                log.warn(
+                        "다른 플랜 결제의 환불 미확정 - 대사가 이어받음, paymentId: {}, error: {}",
+                        paymentId,
+                        e.getClass().getSimpleName());
+            }
+        }
+        return false;
+    }
+
+    /** 구독에 반영하지 않은 결제의 확정 응답. 환불이 끝났는지는 모를 수 있으므로 끝났다고 쓰지 않는다. */
+    private static ResponseStatusException unappliedPaymentException() {
+        return new ResponseStatusException(
+                HttpStatus.CONFLICT, "이미 다른 플랜의 멤버십을 이용 중이라 이번 결제는 멤버십에 반영하지 않았습니다. 결제 금액은 전액 환불됩니다."); // 409
     }
 
     /**
@@ -1242,6 +1294,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * - 결제창 성공 콜백에서 imp_uid를 받아 아임포트 API로 재검증한 뒤 즉시 확정/지급한다.
      * - 웹훅이 도달하지 않아도 멤버십이 활성화되도록 하는 주 경로(웹훅/배치는 백업 안전망).
      * - 멱등: 이미 SUCCEEDED면 재검증 없이 성공으로 간주한다.
+     * - 구독에 반영하지 않고 환불하는 결제면, 어느 경로가 먼저 확정했든 409 로 알린다.
      *
      * 3단계로 쪼갠 이유
      * - 예전에는 이 메서드 전체가 한 트랜잭션이었고, 락 없이 읽은 상태로 멱등 가드를 통과한 뒤
@@ -1263,11 +1316,17 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // 2단계: 트랜잭션 밖에서 PG 재검증(클라 응답 자체는 신뢰하지 않음)
         boolean valid = paymentGateway.verifyPayment(impUid, target.providerSessionId(), target.expectedAmount());
         if (!valid) { // 재검증 실패
+            if (isUnapplied(paymentId)) { // 재검증 직전에 다른 경로가 환불까지 끝내, 결제사가 취소로 답했다
+                throw unappliedPaymentException();
+            }
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제 검증에 실패했습니다. (PG 재검증 불일치)"); // 400
         }
-        self.confirmSucceeded(paymentId, impUid, null, LocalDateTime.now()); // 3단계: 락 + 상태 재확인 + 지급
-        // 4단계: 빌링키 확인·등록. 확정 트랜잭션이 닫힌 뒤라 게이트웨이 조회가 락을 늘리지 않는다.
-        self.attachBillingKeyIfIssued(paymentId, userId);
+        // 3단계: 락 + 상태 재확인 + 지급
+        boolean confirmedNow = self.confirmSucceeded(paymentId, impUid, null, LocalDateTime.now());
+        // 4단계: 빌링키 확인·등록 또는 환불. 확정 트랜잭션이 닫힌 뒤라 게이트웨이 호출이 락을 늘리지 않는다.
+        if (!finishConfirmedCheckout(paymentId, userId, confirmedNow)) {
+            throw unappliedPaymentException();
+        }
     }
 
     /**
@@ -1287,6 +1346,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (isProration(payment) || RebillMerchantUid.isRebill(payment.getProviderSessionId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "일반 결제 확정으로 처리할 수 없는 결제입니다."); // 400
         }
+        if (isUnapplied(paymentId)) { // 환불이 끝나기 전에는 결제 상태가 SUCCEEDED 라, 상태보다 먼저 본다
+            throw unappliedPaymentException();
+        }
         if (payment.getStatus() == PaymentStatus.SUCCEEDED) { // 이미 확정됨(멱등)
             return null;
         }
@@ -1299,14 +1361,15 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 확정 단계 — 결제 행을 잠그고 상태를 다시 확인한 뒤 지급한다.
      * - 클라 확정과 대사 배치가 공유하는 마지막 단계다(웹훅은 applyWebhookEvent 가 이미 락을 잡고 들어온다).
      * - 이 트랜잭션 안에는 외부 호출이 없다. PG 재검증은 호출자가 트랜잭션 밖에서 끝내고 들어온다(9절).
+     * @return 이 호출이 확정했으면 true
      */
     @Transactional
-    public void confirmSucceeded(Long paymentId, String providerPaymentId, String receiptUrl, LocalDateTime paidAt) {
+    public boolean confirmSucceeded(Long paymentId, String providerPaymentId, String receiptUrl, LocalDateTime paidAt) {
         userRepository.limitLockWait("5s");
         Payment payment = paymentRepository
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "결제가 존재하지 않습니다.")); // 400
-        markSucceededAndProvision(payment, providerPaymentId, receiptUrl, paidAt); // 공통 확정 로직으로 수렴
+        return markSucceededAndProvision(payment, providerPaymentId, receiptUrl, paidAt); // 공통 확정 로직으로 수렴
     }
 
     /**
@@ -1338,12 +1401,12 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             return ReconcileOutcome.UNSETTLED; // 결제 시도 기록 없음(prepare만) → 유지
         }
         ReconcileOutcome outcome = self.applyReconcileResult(paymentId, r, LocalDateTime.now()); // 3단계: 락 + 상태 재확인 + 반영
-        // 4단계: 대사로 확정된 체크아웃 결제도 저장 결제수단이 필요하다(클라 확정과 웹훅이 모두 실패한 경우).
+        // 4단계: 대사로 확정된 체크아웃 결제도 저장 결제수단이나 환불이 필요하다(클라 확정과 웹훅이 모두 실패한 경우).
         // 재청구 결제는 청구할 때 이미 결제수단을 들고 있다.
         if (outcome == ReconcileOutcome.SETTLED
                 && r.status == PaymentGateway.ReconcileStatus.PAID
                 && !RebillMerchantUid.isRebill(target.merchantUid())) {
-            self.attachBillingKeyIfIssued(paymentId, target.userId());
+            finishConfirmedCheckout(paymentId, target.userId(), true); // 승인을 SETTLED 로 정리한 것은 이 호출이다
         }
         return outcome;
     }
@@ -1418,7 +1481,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (outcome == ReconcileOutcome.SETTLED
                 && r.status == PaymentGateway.ReconcileStatus.PAID
                 && !RebillMerchantUid.isRebill(target.merchantUid())) {
-            self.attachBillingKeyIfIssued(paymentId, target.userId()); // reconcilePending 4단계와 같은 이유
+            finishConfirmedCheckout(paymentId, target.userId(), true); // reconcilePending 4단계와 같은 이유
         }
         return outcome;
     }

@@ -1,3 +1,5 @@
+import { getErrorMessage, getErrorStatus } from "@/lib/errorMessage";
+
 // 결제창 성공 콜백 뒤 "결제가 실제로 확정됐는가"를 판정한다(#192).
 //
 // 왜 응답 코드로 나누지 않는가
@@ -6,30 +8,52 @@
 //   곧 확정할 건이 섞여 있다. 코드만 보고 실패로 보여주면 곧 확정될 결제를 실패로 안내하고,
 //   예전처럼 전부 성공으로 보여주면 확정되지 않은 결제에 "결제 완료"를 안내한다.
 // - 그래서 판단 기준을 서버의 결제 상태 하나로 둔다. 모바일 리다이렉트 경로(membership/success)도 같은 원칙이다.
+// - 예외는 409 다. 다른 멤버십을 이용 중이라 반영하지 않고 전액 환불하는 결제라는 뜻으로만 온다. 이런 결제도 환불이
+//   끝날 때까지 결제 상태는 SUCCEEDED 라, 상태 조회만으로 성공이라고 판단하지 않고 확정 API 를 다시 불러 가린다.
 
-export type ConfirmOutcome = "SUCCEEDED" | "FAILED" | "PENDING";
+export type ConfirmOutcome =
+  | { status: "SUCCEEDED" | "FAILED" | "PENDING" }
+  | { status: "NOT_APPLIED"; message: string };
 
 /**
- * @param confirm 확정 API 호출. 2xx 면 서버가 확정을 끝낸 것이다(이미 확정된 결제도 2xx).
- * @param readStatus 서버의 결제 상태 조회(PENDING/SUCCEEDED/FAILED/CANCELED)
+ * @param confirm 확정 API 호출. 이미 확정된 결제에 다시 불러도 같은 결과를 준다.
+ * @param readStatus 서버의 결제 상태 조회(PENDING/SUCCEEDED/FAILED/CANCELED/REFUNDED)
  * @returns SUCCEEDED 일 때만 멤버십이 시작된 것이다. PENDING 은 아직 모른다는 뜻이지 실패가 아니다.
+ *   NOT_APPLIED 는 멤버십에 반영하지 않고 전액 환불하는 결제다(환불이 이미 끝났다는 뜻은 아니다).
  */
 export async function resolveConfirmOutcome(
-  confirm: () => Promise<unknown>,
+  confirm: () => Promise<{ status: string }>,
   readStatus: () => Promise<string>,
   { attempts = 5, intervalMs = 2000 } = {},
 ): Promise<ConfirmOutcome> {
-  try {
-    await confirm();
-    return "SUCCEEDED";
-  } catch {
-    // 응답 코드로 판정하지 않는다(위 주석). 웹훅이 먼저 확정했을 수도 있으니 상태를 몇 번 확인한다.
-  }
+  const tryConfirm = async (): Promise<ConfirmOutcome | null> => {
+    try {
+      const { status } = await confirm();
+      return status === "SUCCEEDED" ? { status } : null;
+    } catch (err) {
+      if (getErrorStatus(err) !== 409) return null; // 응답 코드로 판정하지 않는다(위 주석)
+      return {
+        status: "NOT_APPLIED",
+        message:
+          getErrorMessage(err) ||
+          "이번 결제는 멤버십에 반영되지 않았습니다. 결제 금액은 전액 환불됩니다.",
+      };
+    }
+  };
+
+  const confirmed = await tryConfirm();
+  if (confirmed) return confirmed;
+  // 웹훅이 먼저 확정했을 수도 있으니 상태를 몇 번 확인한다.
   for (let i = 0; i < attempts; i++) {
     try {
       const status = await readStatus();
-      if (status === "SUCCEEDED") return "SUCCEEDED";
-      if (status === "FAILED" || status === "CANCELED") return "FAILED";
+      if (status === "SUCCEEDED" || status === "REFUNDED") {
+        const settled = await tryConfirm();
+        if (settled) return settled;
+      }
+      if (["FAILED", "CANCELED", "REFUNDED"].includes(status)) {
+        return { status: "FAILED" };
+      }
     } catch {
       // 상태 조회 실패는 판정 근거가 아니다. 다음 시도로 넘어간다.
     }
@@ -37,5 +61,5 @@ export async function resolveConfirmOutcome(
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   }
-  return "PENDING";
+  return { status: "PENDING" };
 }

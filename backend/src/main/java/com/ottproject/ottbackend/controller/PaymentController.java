@@ -68,6 +68,7 @@ public class PaymentController { // 결제 컨트롤러 시작
             summary = "결제 확정(클라이언트)",
             description = "결제창 성공 콜백에서 imp_uid로 결제를 아임포트 API에 재검증하고 즉시 확정/지급합니다. 웹훅 미도달을 대비한 주 경로입니다.") // Swagger 문서화
     @ApiResponse(responseCode = "200", description = "확정 완료: 결제 상태 반환") // 200 문서화
+    @ApiResponse(responseCode = "409", description = "다른 멤버십을 이용 중이라 반영하지 않음: 결제 금액은 전액 환불")
     @PostMapping("/payments/{paymentId}/complete") // HTTP POST 매핑: 클라이언트 결제 확정
     public ResponseEntity<PaymentResultResponseDto> complete(
             @PathVariable Long paymentId, // 확정할 결제 ID

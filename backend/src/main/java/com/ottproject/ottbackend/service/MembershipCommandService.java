@@ -56,12 +56,16 @@ public class MembershipCommandService {
      *   행 하나에만 걸려 나머지 행이 계속 청구됐다(#193, RepayWhileActiveDoubleBillingTest).
      * - 체크아웃이 활성 구독을 409 로 막지만, 막기 전에 이미 결제창을 연 두 탭은 둘 다 결제를 마친다.
      *   돈은 받았으므로 여기서 거절하지 않고 기간을 이어 붙인다.
+     * - 이용 중인 플랜과 다른 플랜의 결제면 아무것도 바꾸지 않고 false 를 돌려준다. 이어 붙이면 낸 금액과 다른 플랜의
+     *   기간이 된다. 돈을 돌려주는 것은 결제 확정 쪽이 한다.
      *
      * 사용자 행을 잠근다
      * - 잠그지 않으면 동시 확정 둘이 같은 "최근 구독"을 읽고 같은 종료일에서 출발해, 두 번 결제했는데
      *   기간은 한 번만 늘었다(실측 20회 중 20회). 잠근 뒤 읽으면 뒤에 온 쪽이 앞선 확정의 결과를 보고 그 위에 연장한다.
+     *
+     * @return 구독에 반영했으면 true, 다른 플랜을 이용 중이라 반영하지 않았으면 false
      */
-    public void subscribe(Long userId, MembershipSubscribeRequestDto req) {
+    public boolean subscribe(Long userId, MembershipSubscribeRequestDto req) {
         MembershipPlan plan = planRepository
                 .findByCode(req.planCode) // 플랜 조회
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "플랜이 존재하지 않습니다.")); // 400
@@ -76,12 +80,17 @@ public class MembershipCommandService {
         if (latestOpt.isPresent()) { // 최근 구독 존재
             MembershipSubscription latest = latestOpt.get();
             LocalDateTime latestEnd = latest.getEndAt(); // 최근 종료일
+            boolean inUse = latest.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                    && (latestEnd == null || latestEnd.isAfter(now)); // 종료일이 없으면 무기한 구독이다
+            if (inUse && !latest.getMembershipPlan().getId().equals(plan.getId())) {
+                return false;
+            }
             // 잔여기간이 있고, 현재 구독이 ACTIVE 상태인 경우에만 연장
             if (latestEnd != null
                     && latestEnd.isAfter(now)
                     && latest.getStatus() == MembershipSubscriptionStatus.ACTIVE) {
                 latest.renewUntil(latestEnd.plusMonths(plan.getPeriodMonths()), now); // 종료일·다음 청구일을 함께 민다
-                return;
+                return true;
             }
             // 연체 중 재결제면 연체 행을 살린다(#200). 새 행을 만들면 연체 행이 자동갱신·재시도 대상으로 남아
             // 방금 낸 기간을 새 결제수단으로 또 청구했다. 결제한 플랜으로 바꾸고 지금부터 기간을 준다.
@@ -97,7 +106,7 @@ public class MembershipCommandService {
             if (latest.getStatus() == MembershipSubscriptionStatus.PAST_DUE || expiredButRenewing) {
                 latest.changePlanTo(plan);
                 latest.renewUntil(now.plusMonths(plan.getPeriodMonths()), now);
-                return;
+                return true;
             }
         }
 
@@ -111,6 +120,7 @@ public class MembershipCommandService {
         sub.scheduleNextBillingAt(end); // 다음 청구 앵커
 
         subscriptionRepository.save(sub); // 저장
+        return true;
     }
 
     /**
