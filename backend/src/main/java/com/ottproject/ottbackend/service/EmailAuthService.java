@@ -4,6 +4,7 @@ import com.ottproject.ottbackend.dto.AuthRegisterRequestDto;
 import com.ottproject.ottbackend.dto.UserResponseDto;
 import com.ottproject.ottbackend.entity.User;
 import com.ottproject.ottbackend.repository.SocialAccountRepository;
+import java.nio.charset.StandardCharsets;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -33,6 +34,8 @@ import org.springframework.web.server.ResponseStatusException;
 // 트랜잭션은 DB 작업을 하나의 단위로 묶는 것, 모든 작업이 성공하면 커밋, 하나라도 실패하면 롤백백
 public class EmailAuthService {
 
+    private static final int BCRYPT_MAX_BYTES = 72; // BCrypt 가 받는 최대 길이. 넘으면 encode 가 예외를 던진다
+
     private final UserService userService; // 사용자 서비스 주입
     private final org.springframework.security.crypto.password.PasswordEncoder
             passwordEncoder; // 비밀번호 암호화 주입(비밀번호 변경 시 사용)
@@ -58,6 +61,7 @@ public class EmailAuthService {
         if (!verificationEmailService.isEmailVerified(requestDto.getEmail())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다.");
         }
+        requireWithinBcryptLimit(requestDto.getPassword());
         User user = User.createLocalUser( // existByEmail이 false를 반환하면 중복된게 아니라는 뜻으로 여기가 실행
                 // createLocalUser는 static 키워드가 붙은 정적 팩토리 메서드이고 객체를 생성하지않고 클래스명으로 직접 호출이 가능함
                 // 생성자로 오버로딩은 파라미터 타입/개수가 달라야하는데 회원가입할 때 필요한 파라미터는 모두 동일함 그래서 생성자 오버로딩은 사용못하고
@@ -155,14 +159,26 @@ public class EmailAuthService {
             // 암호화된 비밀번호- DB에 저장된 해시값을 받아서 비교해주고 일치하면 true, 불일치하면 false를 리턴해줌
             // 그리고 이 조건식은 입력한 비밀번호와 DB에 비밀번호가 불일치할때 false를 반환할텐데 그걸 부정연산자로 true로 바꿔서 실행
             // 즉 비밀번호가 불일치할때 실행하는곳임임
-            throw new RuntimeException("현재 비밀번호가 올바르지 않습니다.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "현재 비밀번호가 올바르지 않습니다.");
         }
         // 비밀번호가 맞으면 아래 실행
+        requireWithinBcryptLimit(newPassword);
         String encodeNewPassword = passwordEncoder.encode(newPassword);
         // passwodEncoder.encode 메서드는 인자로 전달된 평문 비밀번호 암호화해서 해시값을 반환해줌
         // 이 반환값을 encodeNewPassword 변수에 할당
         user.setPassword(encodeNewPassword);
         // 새 비밀번호를 user password 필드에 세팅함함
-        userService.saveUser(user); // 변경된 user 객체를 그대로 db에 저장
+        // 위에서 이미 암호화했다. saveUser 는 한 번 더 암호화해서 새 비밀번호로 로그인할 수 없게 만든다
+        userService.updateUser(user);
+    }
+
+    /**
+     * 글자 수가 아니라 UTF-8 바이트로 잰다(한글은 글자당 3바이트).
+     * DTO 제약으로 두지 않는 이유: 가입 요청의 검증 실패는 GlobalExceptionHandler 가 거절된 값까지 로그에 남긴다.
+     */
+    private static void requireWithinBcryptLimit(String password) {
+        if (password.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "비밀번호가 너무 깁니다. 영문·숫자 72자, 한글 24자까지 쓸 수 있습니다.");
+        }
     }
 }

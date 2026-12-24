@@ -27,6 +27,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -89,9 +90,10 @@ class EmailAuthControllerTest {
     @Test
     @DisplayName("비밀번호 변경이 성공하면 현재 세션을 뺀 다른 세션을 끊는다")
     void revokesOtherSessionsAfterPasswordChange() {
+        given(loginAttemptService.tryAcquireAttempt(EMAIL)).willReturn(true);
         given(securityUtil.getCurrentUserIdOrNull(session)).willReturn(USER_ID);
 
-        controller.changePassword(session, request);
+        controller.changePassword(session, request, new BeanPropertyBindingResult(request, "request"));
 
         verify(emailAuthService).changePassword(EMAIL, "old-password", "new-password");
         verify(userSessionRegistry).revokeOthersKeepingCurrent(USER_ID, session.getId());
@@ -100,11 +102,14 @@ class EmailAuthControllerTest {
     @Test
     @DisplayName("현재 비밀번호가 틀려 변경이 실패하면 세션을 건드리지 않는다")
     void keepsSessionsWhenPasswordChangeFails() {
+        given(loginAttemptService.tryAcquireAttempt(EMAIL)).willReturn(true);
         willThrow(new RuntimeException("현재 비밀번호가 올바르지 않습니다."))
                 .given(emailAuthService)
                 .changePassword(anyString(), anyString(), anyString());
 
-        assertThatThrownBy(() -> controller.changePassword(session, request)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() ->
+                        controller.changePassword(session, request, new BeanPropertyBindingResult(request, "request")))
+                .isInstanceOf(RuntimeException.class);
 
         verify(userSessionRegistry, never()).revokeOthersKeepingCurrent(any(), any());
     }
