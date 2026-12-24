@@ -531,8 +531,13 @@
   gap: 0.75rem;
 }
 
-.playButton:hover {
+.playButton:hover:not(:disabled) {
   transform: translateY(-2px);
+}
+
+.playButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .playButtonIcon {
