@@ -19,12 +19,11 @@ import org.springframework.web.bind.annotation.*;
  * ReviewsController
  *
  * 큰 흐름
- * - 작품 리뷰에 대한 목록/작성/수정/삭제/신고/좋아요와 관리용 일괄 삭제를 제공한다.
+ * - 작품 리뷰에 대한 목록/작성/수정/삭제/신고/좋아요를 제공한다.
  *
  * 엔드포인트 개요
  * - GET /api/anime/{aniId}/reviews: 리뷰 목록(페이지)
  * - POST /api/anime/{aniId}/reviews: 리뷰 작성
- * - DELETE /api/anime/{aniId}/reviews: 작품 리뷰 일괄 삭제(관리용)
  * - PUT /api/reviews/{reviewId}: 리뷰 수정
  * - DELETE /api/reviews/{reviewId}: 리뷰 소프트 삭제
  * - POST /api/reviews/{reviewId}/report: 리뷰 신고
@@ -33,7 +32,7 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor // final 필드 기반 생성자 자동 생성(의존성 주입)
 @RestController // REST 컨트롤러로 등록(메서드 반환값을 JSON 으로 직렬화)
 @RequestMapping("/api/anime/{aniId}/reviews") // 상세 페이지 하위: 리뷰 컬렉션 경로
-public class ReviewsController { // 리뷰 목록/작성/일괄삭제 담당 컨트롤러
+public class ReviewsController { // 리뷰 목록/작성 담당 컨트롤러
 
     private final ReviewsService reviewsService; // 비즈니스 로직을 담당하는 서비스 주입
     private final SecurityUtil securityUtil; // 세션 → 사용자 ID 해석 유틸
@@ -63,16 +62,6 @@ public class ReviewsController { // 리뷰 목록/작성/일괄삭제 담당 컨
         Long userId = securityUtil.requireCurrentUserId(session); // 로그인 필수
         Long id = reviewsService.create(userId, aniId, dto.getContent()); // 서비스 호출(평점은 Rating으로 분리)
         return ResponseEntity.ok(id); // 200 OK + 리뷰 ID
-    }
-
-    @Operation(summary = "리뷰 일괄 삭제", description = "특정 작품의 모든 리뷰를 하드 삭제합니다.(관리용)")
-    @ApiResponse(responseCode = "204", description = "삭제 완료")
-    @DeleteMapping // DELETE /api/anime/{aniId]/reviews
-    public ResponseEntity<Void> deleteAllByAni( // 특정 애니의 리뷰 일괄 삭제(관리용)
-            @Parameter(description = "애니 ID") @PathVariable Long aniId // 경로변수: 애니 ID
-            ) {
-        reviewsService.deleteHardByAniList(aniId); // 일괄 하드 삭제
-        return ResponseEntity.noContent().build(); // 204 No Content
     }
 
     @Operation(summary = "리뷰 수정", description = "본인 리뷰의 내용/평점을 수정합니다.")
