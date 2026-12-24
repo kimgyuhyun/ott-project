@@ -13,6 +13,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -165,8 +166,10 @@ public class SecurityConfig {
                                 .authenticated() // 마이페이지는 인증 필요
                                 .requestMatchers("/api/admin/public/**")
                                 .permitAll() // Admin 공개 컨텐츠
-                                .requestMatchers("/api/anime/**")
-                                .permitAll() // 애니메이션 조회 공개 (인증 없이 접근 가능)
+                                .requestMatchers(HttpMethod.GET, "/api/anime/**")
+                                .permitAll() // 애니메이션·리뷰 조회 공개 (인증 없이 접근 가능)
+                                .requestMatchers(HttpMethod.POST, "/api/anime/activity")
+                                .permitAll() // 비로그인 화면에서도 보내는 활동 기록
                                 .requestMatchers("/api/memberships/plans")
                                 .permitAll() // 멤버십 플랜 조회 공개 (인증 없이 접근 가능)
                                 .requestMatchers("/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**")
@@ -200,12 +203,14 @@ public class SecurityConfig {
                                 .hasRole("ADMIN") // 애니메이션 동기화(단일/대량) 관리자 전용
                                 .requestMatchers("/api/admin/**")
                                 .hasRole("ADMIN") // 그 외 모든 admin 작업(환불 구독 정리 등) 관리자 전용
-                                .requestMatchers("/api/anime/*/reviews")
-                                .permitAll() // 리뷰 조회는 누구나 접근 가능
-                                .requestMatchers("/api/reviews/*/comments")
-                                .permitAll() // 댓글 조회는 누구나 접근 가능
-                                .requestMatchers("/api/episodes/*/comments")
-                                .permitAll() // 에피소드 댓글 조회는 누구나 접근 가능
+                                .requestMatchers(
+                                        HttpMethod.GET, "/api/reviews/*/comments", "/api/reviews/*/comments/*/replies")
+                                .permitAll() // 댓글·답글 조회는 누구나 접근 가능
+                                .requestMatchers(
+                                        HttpMethod.GET,
+                                        "/api/episodes/*/comments",
+                                        "/api/episodes/*/comments/*/replies")
+                                .permitAll() // 에피소드 댓글·답글 조회는 누구나 접근 가능
                                 .anyRequest()
                                 .authenticated() // 그 외 모든 요청은 인증 필요
                         )

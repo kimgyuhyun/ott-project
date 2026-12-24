@@ -31,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
  * - list/getOne: 목록/단건 조회
  * - create/update/deleteSoft/report: 리뷰 생성/수정/소프트 삭제/신고
  * - toggleLike: 좋아요 토글(멱등 수렴)
- * - updateStatus/deleteHardByAniList: 상태 갱신/작품 기준 하드 삭제
+ * - updateStatus: 상태 갱신
  */
 @RequiredArgsConstructor // final 필드 주입용 생성자 자동 생성
 @Service
@@ -141,9 +141,5 @@ public class ReviewsService {
                 .orElseThrow(() -> new IllegalArgumentException("review not found: " + reviewId));
         review.setStatus(status);
         reviewRepository.save(review);
-    }
-
-    public void deleteHardByAniList(Long aniListId) { // 특정 애니의 모든 리뷰 하드 삭제
-        reviewRepository.deleteByAnime_Id(aniListId); // 파생 삭제로 대체
     }
 }

@@ -32,7 +32,6 @@ import org.springframework.transaction.annotation.Transactional;
  * - listByReview/listReplies: 댓글/대댓글 목록
  * - create/createReply/updateContent/deleteSoft/report: 댓글 생성/대댓글 생성/수정/소프트 삭제/신고
  * - toggleLike: 좋아요 토글(멱등 수렴)
- * - updateStatus/deleteHardByReview: 상태 갱신/리뷰 기준 하드 삭제
  */
 @Slf4j
 @RequiredArgsConstructor // final 필드 주입용 생성자 자동 생성
@@ -188,14 +187,6 @@ public class ReviewCommentsService {
         }
     }
 
-    public void updateStatus(Long commentId, CommentStatus status) {
-        Comment comment = commentRepository
-                .findById(commentId)
-                .orElseThrow(() -> new IllegalArgumentException("comment not found: " + commentId));
-        comment.setStatus(status);
-        commentRepository.save(comment);
-    }
-
     public Long createReply(Long userId, Long parentId, String content) { // 대댓글 생성(부모에서 리뷰 ID 유추)
         User user = userRepository.getReferenceById(userId); // FK 바인딩만 필요하므로 프록시로 충분
         Comment parent = commentRepository
@@ -211,9 +202,5 @@ public class ReviewCommentsService {
                 ); // 엔티티 생성 완료
 
         return commentRepository.save(reply).getId(); // 저장 후 생성 PK 반환
-    }
-
-    public void deleteHardByReview(Long reviewId) {
-        commentRepository.deleteByReview_Id(reviewId); // 파생 삭제로 대체
     }
 }

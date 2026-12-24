@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test;
  * 수정본 없는 spring-webmvc 6.2.19 취약 기능을 운영 코드가 쓰지 않는지 검증
  *
  * 왜 이 테스트가 필요한가
- * - CVE-2026-47890(SSE 로 뷰 프래그먼트 렌더링 시 스트림 손상)과 CVE-2026-47884(XsltView 원격 코드 실행)는
- *   수정본이 7.0.9(Spring Boot 4)뿐이고, Boot 4 로는 올리지 않기로 했다.
+ * - CVE-2026-47890(SSE 로 뷰 프래그먼트 렌더링 시 스트림 손상)과 CVE-2026-47884(XsltView 원격 코드 실행),
+ *   CVE-2026-59313(함수형 웹의 SSE 스트림 손상)은 수정본이 7.0.9(Spring Boot 4)뿐이고, Boot 4 로는 올리지 않기로 했다.
  * - 그래서 backend/.trivyignore 예외와 Dependabot 경고 dismiss 의 근거가 "이 앱은 그 기능을 안 쓴다" 하나다.
  *   이 테스트가 그 근거를 지킨다. 누가 SSE 나 XSLT 뷰를 쓰기 시작하면 여기서 빌드가 깨지고,
  *   그때는 예외를 지우고 위험을 다시 판단해야 한다.
@@ -30,12 +30,13 @@ class UnpatchedSpringFeatureGuardTest {
 
     private static final Path MAIN_SOURCES = Path.of("src/main/java");
 
-    // SSE 전반(SseEmitter·ServerSentEvent·text/event-stream), 뷰 프래그먼트, XSLT 뷰
-    private static final Pattern FORBIDDEN = Pattern.compile("\\b(SseEmitter|ResponseBodyEmitter|ServerSentEvent"
-            + "|FragmentsRendering|Xslt\\w*|TEXT_EVENT_STREAM\\w*)\\b|text/event-stream");
+    // SSE 전반(SseEmitter·ServerSentEvent·text/event-stream), 뷰 프래그먼트, XSLT 뷰, 함수형 웹(RouterFunction·ServerResponse)
+    private static final Pattern FORBIDDEN = Pattern.compile(
+            "\\b(SseEmitter|ResponseBodyEmitter|ServerSentEvent"
+                    + "|FragmentsRendering|Xslt\\w*|TEXT_EVENT_STREAM\\w*|RouterFunctions?|ServerResponse)\\b|text/event-stream");
 
     @Test
-    @DisplayName("운영 코드에 SSE·뷰 프래그먼트·XSLT 뷰 사용이 없다")
+    @DisplayName("운영 코드에 SSE·뷰 프래그먼트·XSLT 뷰·함수형 웹 사용이 없다")
     void mainSourcesDoNotUseUnpatchedFeatures() throws IOException {
         List<Path> javaFiles;
         try (Stream<Path> walk = Files.walk(MAIN_SOURCES)) {
