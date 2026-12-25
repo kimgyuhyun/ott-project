@@ -495,6 +495,13 @@ export async function getLatestAnime() {
   // 모든 URL은 기본적으로 경로를 가지고 쿼리파라미터가 필요하면 쿼리 파라미터를 붙여서 사용하는것
 }
 
+// 재생을 시작한 작품을 본 작품으로 기록
+export async function recordAnimeView(animeId: number) {
+  return apiCall(`/anime/activity?animeId=${animeId}&activityType=view`, {
+    method: "POST",
+  });
+}
+
 // 실시간 트렌딩(24h) 조회
 export async function getTrendingAnime24h(
   limit: number = 10,

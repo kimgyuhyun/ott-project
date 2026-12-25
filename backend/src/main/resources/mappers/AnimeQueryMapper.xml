@@ -533,7 +533,6 @@
         JOIN episodes e ON e.id = ep.episode_id
         WHERE ep.user_id = #{userId}
         AND ep.position_sec > 0
-        ORDER BY ep.updated_at DESC
     </select>
 
     <!-- 사용자 높은 평점 작품 ID 목록 -->

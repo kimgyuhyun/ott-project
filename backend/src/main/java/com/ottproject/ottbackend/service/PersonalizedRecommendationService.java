@@ -2,8 +2,13 @@ package com.ottproject.ottbackend.service;
 
 import com.ottproject.ottbackend.dto.AnimeListDto;
 import com.ottproject.ottbackend.mybatis.AnimeQueryMapper;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -25,37 +30,48 @@ public class PersonalizedRecommendationService {
 
     private final RedisTemplate<String, Object> redisTemplate;
     private final AnimeQueryMapper animeQueryMapper;
+    private final AnimeQueryService animeQueryService;
+    private final Clock clock;
 
     // Redis 키 패턴
     private static final String USER_FAVORITE_TAGS = "u:%d:favorite_tags";
     private static final String USER_WATCHED_ANIME = "u:%d:watched";
     private static final String USER_LIKED_TAGS = "u:%d:liked_tags";
     private static final String USER_RECOMMENDATIONS = "u:%d:recommendations";
-    private static final String TREND_24H = "trend:24h";
+    private static final String TREND_HOUR = "trend:hour:%d"; // 1시간 단위 집계. 24시간 순위는 읽을 때 합산한다
 
     /**
      * 사용자 개인화 추천 목록 조회
      */
     public List<AnimeListDto> getPersonalizedRecommendations(Long userId, int size) {
-        // 상한 강제. 개인화 경로는 아래에서 20으로 다시 좁히지만, 폴백 경로는 size 를 그대로 LIMIT 으로 쓴다
+        // 상한 강제. 아래의 조회들이 이 값을 LIMIT 으로 쓴다
         size = com.ottproject.ottbackend.util.PageLimitUtil.clampSize(size);
         try {
             // 1. Redis에서 캐시된 추천 확인
             String cacheKey = String.format(USER_RECOMMENDATIONS, userId);
-            @SuppressWarnings("unchecked")
-            List<AnimeListDto> cached =
-                    (List<AnimeListDto>) redisTemplate.opsForValue().get(cacheKey);
+            String sizeField = String.valueOf(size); // 6개를 받아 간 뒤 20개를 요청해도 6개로 잘리지 않게 개수별로 둔다
+            Object cachedIds = redisTemplate.opsForHash().get(cacheKey, sizeField);
 
-            if (cached != null && !cached.isEmpty()) {
-                log.debug("Redis 캐시에서 추천 목록 반환: userId={}, size={}", userId, cached.size());
-                return cached.stream().limit(size).toList();
+            if (cachedIds != null) {
+                log.debug("Redis 캐시에서 추천 목록 반환: userId={}, size={}", userId, size);
+                // 카드가 아니라 번호만 캐시하고 다시 읽는다. 캐시된 뒤에 숨긴 작품이 나오지 않는다.
+                return animeQueryService.listByIds(
+                        Stream.of(cachedIds.toString().split(","))
+                                .map(Long::valueOf)
+                                .toList());
             }
 
             // 2. 개인화 추천 생성
             List<AnimeListDto> recommendations = generatePersonalizedRecommendations(userId, size);
 
             // 3. Redis에 캐시 (30분)
-            redisTemplate.opsForValue().set(cacheKey, recommendations, 30, TimeUnit.MINUTES);
+            if (!recommendations.isEmpty()) {
+                String ids = recommendations.stream()
+                        .map(anime -> anime.getAniId().toString())
+                        .collect(Collectors.joining(","));
+                redisTemplate.opsForHash().put(cacheKey, sizeField, ids);
+                redisTemplate.expire(cacheKey, 30, TimeUnit.MINUTES);
+            }
 
             log.info("개인화 추천 생성 완료: userId={}, size={}", userId, recommendations.size());
             return recommendations;
@@ -63,7 +79,7 @@ public class PersonalizedRecommendationService {
         } catch (Exception e) {
             log.error("개인화 추천 생성 실패: userId={}", userId, e);
             // 실패 시 기본 추천 (인기작)
-            return getFallbackRecommendations(size);
+            return getFallbackRecommendations(size, Set.of());
         }
     }
 
@@ -72,11 +88,12 @@ public class PersonalizedRecommendationService {
      */
     private List<AnimeListDto> generatePersonalizedRecommendations(Long userId, int size) {
         // 1. 사용자 태그 선호도 계산
-        Map<Long, Double> tagWeights = calculateUserTagWeights(userId);
+        Set<Long> watchedAnime = getWatchedAnimeIds(userId);
+        Map<Long, Double> tagWeights = calculateUserTagWeights(userId, watchedAnime);
 
         if (tagWeights.isEmpty()) {
             log.debug("사용자 태그 선호도 없음, 기본 추천 반환: userId={}", userId);
-            return getFallbackRecommendations(size);
+            return getFallbackRecommendations(size, watchedAnime);
         }
 
         // 2. 상위 태그 3개 선택
@@ -86,10 +103,8 @@ public class PersonalizedRecommendationService {
                 .map(Map.Entry::getKey)
                 .toList();
 
-        // 3. 시청한 작품 제외하고 추천
-        Set<Long> watchedAnime = getWatchedAnimeIds(userId);
-
-        // 4. 태그 기반 애니메이션 조회 (후보를 적절히 제한)
+        // 3. 태그 기반 애니메이션 조회. 시청한 작품이 모두 걸려도 후보가 남도록 그 수만큼 더 읽는다
+        int candidateSize = Math.max(size, Math.min(size * 2, 20)); // 후보마다 점수를 매기므로 적게 둔다
         List<AnimeListDto> candidates = animeQueryMapper.findAniList(
                 null, // status
                 null, // genreIds
@@ -108,21 +123,26 @@ public class PersonalizedRecommendationService {
                 null, // isNew
                 null, // isPopular
                 "rating", // sort
-                Math.min(size * 2, 20), // limit: 최대 20개로 제한
+                candidateSize + watchedAnime.size(), // limit
                 0, // offset
                 null, // cursorId
                 null, // cursorRating
                 null // cursorIsPopular
                 );
 
-        // 5. 시청한 작품 제외 및 태그 가중치로 정렬
-        return candidates.stream()
+        // 4. 시청한 작품 제외 및 태그 가중치로 정렬. 점수 계산이 DB 를 조회하므로 작품마다 한 번만 구한다
+        List<AnimeListDto> unwatched = candidates.stream()
                 .filter(anime -> !watchedAnime.contains(anime.getAniId()))
-                .sorted((a, b) -> {
-                    double scoreA = calculateAnimeScore(a, tagWeights);
-                    double scoreB = calculateAnimeScore(b, tagWeights);
-                    return Double.compare(scoreB, scoreA);
-                })
+                .limit(candidateSize)
+                .toList();
+        if (unwatched.isEmpty()) {
+            return getFallbackRecommendations(size, watchedAnime);
+        }
+        Map<Long, Double> scores = unwatched.stream()
+                .collect(Collectors.toMap(AnimeListDto::getAniId, anime -> calculateAnimeScore(anime, tagWeights)));
+        return unwatched.stream()
+                .sorted(Comparator.comparing((AnimeListDto anime) -> scores.get(anime.getAniId()))
+                        .reversed())
                 .limit(size)
                 .toList();
     }
@@ -130,7 +150,7 @@ public class PersonalizedRecommendationService {
     /**
      * 사용자 태그 가중치 계산
      */
-    private Map<Long, Double> calculateUserTagWeights(Long userId) {
+    private Map<Long, Double> calculateUserTagWeights(Long userId, Set<Long> watchedAnimeIds) {
         Map<Long, Double> tagWeights = new HashMap<>();
 
         try {
@@ -138,7 +158,7 @@ public class PersonalizedRecommendationService {
             addTagWeightsFromFavorites(userId, tagWeights, 3.0);
 
             // 2. 시청한 작품의 태그 가중치 (가중치: 2.0)
-            addTagWeightsFromWatched(userId, tagWeights, 2.0);
+            addTagWeightsFromWatched(userId, watchedAnimeIds, tagWeights, 2.0);
 
             // 3. 높은 평점 준 작품의 태그 가중치 (가중치: 4.0)
             addTagWeightsFromHighRatings(userId, tagWeights, 4.0);
@@ -187,10 +207,9 @@ public class PersonalizedRecommendationService {
     /**
      * 시청한 작품의 태그 가중치 추가
      */
-    private void addTagWeightsFromWatched(Long userId, Map<Long, Double> tagWeights, double weight) {
+    private void addTagWeightsFromWatched(
+            Long userId, Set<Long> watchedAnimeIds, Map<Long, Double> tagWeights, double weight) {
         try {
-            Set<Long> watchedAnimeIds = getWatchedAnimeIds(userId);
-
             for (Long animeId : watchedAnimeIds) {
                 List<Long> tagIds = animeQueryMapper.findTagIdsByAnimeId(animeId);
                 for (Long tagId : tagIds) {
@@ -223,43 +242,29 @@ public class PersonalizedRecommendationService {
 
     /**
      * 시청한 작품 ID 조회
+     *
+     * DB 의 진행률은 버퍼를 거쳐 늦게 반영되므로, 방금 재생한 작품은 Redis 집합에서 더한다.
      */
     private Set<Long> getWatchedAnimeIds(Long userId) {
+        Set<Long> watchedAnimeIds = new HashSet<>();
         try {
-            String redisKey = String.format(USER_WATCHED_ANIME, userId);
-            @SuppressWarnings("unchecked")
-            Set<Object> watched = redisTemplate.opsForSet().members(redisKey);
+            watchedAnimeIds.addAll(animeQueryMapper.findWatchedAnimeIds(userId));
 
-            if (watched != null && !watched.isEmpty()) {
-                return watched.stream()
-                        .map(obj -> Long.valueOf(obj.toString()))
-                        .collect(java.util.stream.Collectors.toSet());
+            Set<Object> justWatched = redisTemplate.opsForSet().members(String.format(USER_WATCHED_ANIME, userId));
+            if (justWatched != null) {
+                justWatched.forEach(id -> watchedAnimeIds.add(Long.valueOf(id.toString())));
             }
-
-            // Redis에 없으면 DB에서 조회
-            List<Long> watchedAnimeList = animeQueryMapper.findWatchedAnimeIds(userId);
-            Set<Long> watchedAnimeIds = new HashSet<>(watchedAnimeList);
-
-            // Redis에 캐시
-            if (!watchedAnimeIds.isEmpty()) {
-                Object[] animeIdObjects =
-                        watchedAnimeIds.stream().map(String::valueOf).toArray();
-                redisTemplate.opsForSet().add(redisKey, animeIdObjects);
-                redisTemplate.expire(redisKey, 1, TimeUnit.HOURS);
-            }
-
-            return watchedAnimeIds;
-
         } catch (Exception e) {
             log.warn("시청한 작품 ID 조회 실패: userId={}", userId, e);
-            return Collections.emptySet();
         }
+        return watchedAnimeIds;
     }
 
     /**
      * 애니메이션 점수 계산 (태그 가중치 기반)
      */
     private double calculateAnimeScore(AnimeListDto anime, Map<Long, Double> tagWeights) {
+        double rating = anime.getRating() == null ? 0.0 : anime.getRating(); // 아직 평점이 없는 작품은 null 이다
         try {
             List<Long> animeTagIds = animeQueryMapper.findTagIdsByAnimeId(anime.getAniId());
 
@@ -269,21 +274,21 @@ public class PersonalizedRecommendationService {
             }
 
             // 평점도 고려 (0.1 가중치)
-            score += anime.getRating() * 0.1;
+            score += rating * 0.1;
 
             return score;
         } catch (Exception e) {
             log.warn("애니메이션 점수 계산 실패: animeId={}", anime.getAniId(), e);
-            return anime.getRating(); // 기본값: 평점
+            return rating; // 기본값: 평점
         }
     }
 
     /**
-     * 기본 추천 (인기작)
+     * 기본 추천 (인기작, 시청한 작품 제외)
      */
-    private List<AnimeListDto> getFallbackRecommendations(int size) {
+    private List<AnimeListDto> getFallbackRecommendations(int size, Set<Long> watchedAnimeIds) {
         try {
-            return animeQueryMapper.findAniList(
+            List<AnimeListDto> popular = animeQueryMapper.findAniList(
                     null, // status
                     null, // genreIds
                     null, // genreCount
@@ -301,12 +306,16 @@ public class PersonalizedRecommendationService {
                     null, // isNew
                     true, // isPopular
                     "rating", // sort
-                    size, // limit
+                    size + watchedAnimeIds.size(), // limit
                     0, // offset
                     null, // cursorId
                     null, // cursorRating
                     null // cursorIsPopular
                     );
+            return popular.stream()
+                    .filter(anime -> !watchedAnimeIds.contains(anime.getAniId()))
+                    .limit(size)
+                    .toList();
         } catch (Exception e) {
             log.error("기본 추천 조회 실패", e);
             return Collections.emptyList();
@@ -350,11 +359,42 @@ public class PersonalizedRecommendationService {
             }
 
             // 트렌드 카운팅
-            redisTemplate.opsForZSet().incrementScore(TREND_24H, animeId.toString(), 1);
-            redisTemplate.expire(TREND_24H, 1, TimeUnit.DAYS);
+            String trendKey = trendKey(currentHour());
+            redisTemplate.opsForZSet().incrementScore(trendKey, animeId.toString(), 1);
+            redisTemplate.expire(trendKey, 25, TimeUnit.HOURS); // 순위에 쓰이는 24시간보다 한 시간 길게
 
         } catch (Exception e) {
             log.error("사용자 활동 기록 실패: userId={}, animeId={}, activity={}", userId, animeId, activityType, e);
         }
+    }
+
+    /**
+     * 최근 24시간 활동이 많은 작품 ID (많은 순)
+     */
+    public List<Long> getTrendingAnimeIds(int limit) {
+        long hour = currentHour();
+        List<String> earlierKeys = LongStream.rangeClosed(1, 23)
+                .mapToObj(ago -> trendKey(hour - ago))
+                .toList();
+        Set<ZSetOperations.TypedTuple<Object>> totals =
+                redisTemplate.opsForZSet().unionWithScores(trendKey(hour), earlierKeys);
+        if (totals == null) {
+            return List.of();
+        }
+        return totals.stream()
+                .sorted(Comparator.comparing((ZSetOperations.TypedTuple<Object> total) -> total.getScore())
+                        .reversed())
+                .limit(Math.max(1, limit))
+                .map(total -> Long.valueOf(total.getValue().toString()))
+                .toList();
+    }
+
+    private String trendKey(long hour) {
+        return String.format(TREND_HOUR, hour);
+    }
+
+    /** 1970년부터 센 시간 수 */
+    private long currentHour() {
+        return Duration.ofMillis(clock.millis()).toHours();
     }
 }

@@ -12,7 +12,7 @@ import {
   getNextEpisode,
   getSkips,
 } from "@/lib/api/player";
-import { getAnimeDetail } from "@/lib/api/anime";
+import { getAnimeDetail, recordAnimeView } from "@/lib/api/anime";
 import { getUserMembership } from "@/lib/api/membership";
 import PlayerSettingsModal from "@/components/player/PlayerSettingsModal";
 import EpisodeCommentList from "@/components/episode/EpisodeCommentList";
@@ -514,6 +514,17 @@ function PlayerContent() {
     }
   };
 
+  const viewRecorded = useRef(false);
+
+  // 실제로 재생이 시작되면 이 회차에서 한 번만 본 작품으로 남긴다. 추천과 인기 순위가 쓴다.
+  const recordView = () => {
+    if (viewRecorded.current || !animeId) return;
+    viewRecorded.current = true;
+    recordAnimeView(parseInt(animeId)).catch(() => {
+      // 재생에는 필요 없는 기록이다
+    });
+  };
+
   const loadAnimeInfo = async () => {
     if (!animeId) return;
 
@@ -920,6 +931,7 @@ function PlayerContent() {
                   className={styles.video}
                   onTimeUpdate={handleTimeUpdate}
                   onPlay={() => setIsPlaying(true)}
+                  onPlaying={recordView}
                   onPause={() => {
                     setIsPlaying(false);
                     saveProgress(); // 일시정지 시에도 진행률 저장

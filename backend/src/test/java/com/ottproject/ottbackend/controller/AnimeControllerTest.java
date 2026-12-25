@@ -6,13 +6,21 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.ottproject.ottbackend.dto.AnimeDetailDto;
+import com.ottproject.ottbackend.dto.AnimeListDto;
 import com.ottproject.ottbackend.service.AnimeCacheService;
+import com.ottproject.ottbackend.service.AnimeQueryService;
 import com.ottproject.ottbackend.service.FavoriteAnimeService;
+import com.ottproject.ottbackend.service.PersonalizedRecommendationService;
 import com.ottproject.ottbackend.util.SecurityUtil;
 import io.lettuce.core.RedisCommandTimeoutException;
 import jakarta.servlet.http.HttpSession;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,10 +28,11 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.QueryTimeoutException;
-import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -47,19 +56,18 @@ class AnimeControllerTest {
     private FavoriteAnimeService favoriteAnimeService;
 
     @Mock
+    private AnimeQueryService animeQueryService;
+
+    @Mock
+    private PersonalizedRecommendationService personalizedRecommendationService;
+
+    @Mock
     private HttpSession session;
-
-    @Mock
-    private RedisTemplate<String, Object> redisTemplate;
-
-    @Mock
-    private ZSetOperations<String, Object> zset;
 
     @Test
     @DisplayName("Redis 응답 시간 초과 시 실시간 트렌딩은 빈 목록을 반환한다")
     void trendingFallsBackOnRedisTimeout() {
-        given(redisTemplate.opsForZSet()).willReturn(zset);
-        given(zset.reverseRangeWithScores("trend:24h", 0, 9))
+        given(personalizedRecommendationService.getTrendingAnimeIds(10))
                 .willThrow(new QueryTimeoutException("timeout", new RedisCommandTimeoutException("timeout")));
         assertThat(controller.getTrending24h(10)).isEmpty();
     }
@@ -127,5 +135,25 @@ class AnimeControllerTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode())
                         .isEqualTo(HttpStatus.NOT_FOUND));
         verify(favoriteAnimeService, never()).isFavorited(ANI_ID, 10L);
+    }
+
+    @Test
+    @DisplayName("로그인한 사용자의 추천과 활동 기록은 세션의 사용자 번호로 처리된다")
+    void recommendationsAndActivityUseSessionUser() throws Exception {
+        MockHttpSession loginSession = new MockHttpSession();
+        given(securityUtil.getCurrentUserIdOrNull(loginSession)).willReturn(10L);
+        given(personalizedRecommendationService.getPersonalizedRecommendations(10L, 20))
+                .willReturn(List.of(AnimeListDto.builder().aniId(ANI_ID).build()));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        mvc.perform(get("/api/anime/recommended").param("size", "20").session(loginSession))
+                .andExpect(jsonPath("$[0].aniId").value(ANI_ID));
+        mvc.perform(post("/api/anime/activity")
+                        .param("animeId", "1")
+                        .param("activityType", "view")
+                        .session(loginSession))
+                .andExpect(status().isOk());
+
+        verify(personalizedRecommendationService).recordUserActivity(10L, ANI_ID, "view");
     }
 }
