@@ -336,6 +336,22 @@
   font-size: 0.75rem;
 }
 
+.loadMoreButton {
+  display: block;
+  margin: 1.5rem auto 0;
+  padding: 0.5rem 1.5rem;
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  color: inherit;
+  cursor: pointer;
+}
+
+.loadMoreButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .deleteButton {
   display: flex;
   align-items: center;

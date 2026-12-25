@@ -5,9 +5,11 @@ import Image from "next/image";
 import { useMembershipData } from "@/hooks/useMembershipData";
 import { useAuth } from "@/lib/AuthContext";
 import { getErrorStatus } from "@/lib/errorMessage";
+import { fetchUnseenItems } from "@/lib/pagedList";
 import AnimeDetailModal from "@/components/anime/AnimeDetailModal";
 import type { AnimeListItem } from "@/types/anime";
 import type {
+  RecentAnimeWatch,
   UserProfile,
   WatchHistoryItem,
   FavoriteAnime,
@@ -47,10 +49,50 @@ type ViewMode = "archive" | "activity";
 type ActivityTab = "ratings" | "reviews" | "comments";
 // 보관함·별점은 작품 번호, 리뷰는 리뷰 번호, 댓글은 getCommentKey 값으로 고른다
 type SelectionId = number | string;
+// 20개씩 이어 받는 목록. 정주행은 한 번에 모두 받는다
+type PagedListKey = "recent" | "want" | ActivityTab;
+const PAGE_SIZE = 20;
 
 // 리뷰 댓글과 회차 댓글은 서로 다른 표라 번호가 겹칠 수 있어 종류를 붙여 구분한다
 const getCommentKey = (comment: MyComment) =>
   `${comment.targetType}-${comment.commentId}`;
+
+// 최근 본 기록에는 제목과 포스터가 없어 작품 상세에서 채운다
+const addAnimeInfo = (items: RecentAnimeWatch[]): Promise<WatchHistoryItem[]> =>
+  Promise.all(
+    items.map(async (item): Promise<WatchHistoryItem> => {
+      const animeId = item.animeId;
+      try {
+        if (!animeId || animeId <= 0) {
+          return {
+            ...item,
+            aniId: animeId,
+            title: "제목 없음",
+            posterUrl: undefined,
+          };
+        }
+        const { getAnimeDetail } = await import("@/lib/api/anime");
+        const animeDetail = await getAnimeDetail(animeId);
+        return {
+          ...item,
+          aniId: animeId,
+          title: animeDetail.title || "제목 없음",
+          posterUrl: animeDetail.posterUrl || undefined,
+        };
+      } catch (e) {
+        console.log(
+          `애니메이션 상세 조회 실패 (ID: ${animeId}):`,
+          e instanceof Error ? e.message : "Unknown error",
+        );
+        return {
+          ...item,
+          aniId: animeId,
+          title: "제목 없음",
+          posterUrl: undefined,
+        };
+      }
+    }),
+  );
 
 // 고른 항목을 지우고, 실제로 지워진 항목의 id 만 돌려준다
 const deleteSelectedItems = async <T,>(
@@ -117,6 +159,11 @@ function MyPageContent() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [wantList, setWantList] = useState<FavoriteAnime[]>([]);
+  const [wantTotal, setWantTotal] = useState(0);
+  const [hasMore, setHasMore] = useState<
+    Partial<Record<PagedListKey, boolean>>
+  >({});
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [bingeList, setBingeList] = useState<BingeWatch[]>([]);
   const [myRatings, setMyRatings] = useState<MyRating[] | null>(null);
   const [myReviews, setMyReviews] = useState<MyReview[] | null>(null);
@@ -197,7 +244,7 @@ function MyPageContent() {
             throw e;
           }),
           getUserWantList().catch((e) => {
-            if (getErrorStatus(e) === 401) return { items: [] };
+            if (getErrorStatus(e) === 401) return { items: [], total: 0 };
             throw e;
           }),
           getUserBingeList().catch((e) => {
@@ -232,46 +279,19 @@ function MyPageContent() {
             updatedAt: item.updatedAt,
           })),
         );
-        const enrichedWatchHistory: WatchHistoryItem[] = await Promise.all(
-          watchHistoryList.map(async (item): Promise<WatchHistoryItem> => {
-            const animeId = item.animeId;
-            try {
-              if (!animeId || animeId <= 0) {
-                return {
-                  ...item,
-                  aniId: animeId,
-                  title: "제목 없음",
-                  posterUrl: undefined,
-                };
-              }
-              const { getAnimeDetail } = await import("@/lib/api/anime");
-              const animeDetail = await getAnimeDetail(animeId);
-              return {
-                ...item,
-                aniId: animeId,
-                title: animeDetail.title || "제목 없음",
-                posterUrl: animeDetail.posterUrl || undefined,
-              };
-            } catch (e) {
-              console.log(
-                `애니메이션 상세 조회 실패 (ID: ${animeId}):`,
-                e instanceof Error ? e.message : "Unknown error",
-              );
-              return {
-                ...item,
-                aniId: animeId,
-                title: "제목 없음",
-                posterUrl: undefined,
-              };
-            }
-          }),
-        );
+        const enrichedWatchHistory = await addAnimeInfo(watchHistoryList);
 
         setWatchHistory(enrichedWatchHistory);
 
         // 보고싶다 목록 - FavoriteAnimeDto 가 이미 aniId/title/posterUrl 을 제공
         const wantListItems = wantListData.items;
         setWantList(wantListItems);
+        setWantTotal(wantListData.total);
+        setHasMore((prev) => ({
+          ...prev,
+          recent: watchHistoryList.length === PAGE_SIZE,
+          want: wantListItems.length < wantListData.total,
+        }));
         setBingeList(bingeListData);
         setMypageStats(statsData);
 
@@ -305,6 +325,10 @@ function MyPageContent() {
               },
             );
             setMyRatings(data);
+            setHasMore((prev) => ({
+              ...prev,
+              ratings: data.length === PAGE_SIZE,
+            }));
           }
         } else if (activityTab === "reviews") {
           if (myReviews == null) {
@@ -315,6 +339,10 @@ function MyPageContent() {
               },
             );
             setMyReviews(data);
+            setHasMore((prev) => ({
+              ...prev,
+              reviews: data.length === PAGE_SIZE,
+            }));
           }
         } else if (activityTab === "comments") {
           if (myComments == null) {
@@ -325,6 +353,10 @@ function MyPageContent() {
               },
             );
             setMyComments(data);
+            setHasMore((prev) => ({
+              ...prev,
+              comments: data.length === PAGE_SIZE,
+            }));
           }
         }
       } catch (e) {
@@ -333,6 +365,102 @@ function MyPageContent() {
     };
     loadActivity();
   }, [viewMode, activityTab]);
+
+  // 더 보기: 아직 없는 항목만 목록 뒤에 붙인다
+  const loadMore = async <T,>(
+    key: PagedListKey,
+    loaded: T[],
+    getId: (item: T) => SelectionId,
+    fetchPage: (page: number) => Promise<{ items: T[]; hasMore: boolean }>,
+    append: (items: T[]) => void,
+  ) => {
+    setIsLoadingMore(true);
+    try {
+      const next = await fetchUnseenItems(loaded, PAGE_SIZE, getId, fetchPage);
+      append(next.items);
+      setHasMore((prev) => ({ ...prev, [key]: next.hasMore }));
+    } catch (err) {
+      console.error("더 보기 실패:", err);
+      alert("목록을 더 불러오지 못했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  // 전체 개수를 주지 않는 목록은 한 쪽을 다 채우지 못하면 끝이다
+  const toPage = <T,>(items: T[]) => ({
+    items,
+    hasMore: items.length === PAGE_SIZE,
+  });
+
+  const loadMoreRecent = () =>
+    loadMore(
+      "recent",
+      watchHistory,
+      (item) => item.animeId,
+      async (page) => {
+        const { items } = await getUserRecentAnime({ page });
+        return {
+          items: await addAnimeInfo(items),
+          hasMore: items.length === PAGE_SIZE,
+        };
+      },
+      (items) => setWatchHistory((prev) => [...prev, ...items]),
+    );
+
+  const loadMoreWant = () =>
+    loadMore(
+      "want",
+      wantList,
+      (item) => item.aniId,
+      async (page) => {
+        const data = await getUserWantList(page);
+        setWantTotal(data.total);
+        return {
+          items: data.items,
+          hasMore: (page + 1) * PAGE_SIZE < data.total,
+        };
+      },
+      (items) => setWantList((prev) => [...prev, ...items]),
+    );
+
+  const loadMoreRatings = () =>
+    loadMore(
+      "ratings",
+      myRatings ?? [],
+      (item) => item.animeId,
+      async (page) => toPage(await getMyRatings(page)),
+      (items) => setMyRatings((prev) => [...(prev ?? []), ...items]),
+    );
+
+  const loadMoreReviews = () =>
+    loadMore(
+      "reviews",
+      myReviews ?? [],
+      (item) => item.reviewId,
+      async (page) => toPage(await getMyReviews(page)),
+      (items) => setMyReviews((prev) => [...(prev ?? []), ...items]),
+    );
+
+  const loadMoreComments = () =>
+    loadMore(
+      "comments",
+      myComments ?? [],
+      getCommentKey,
+      async (page) => toPage(await getMyComments(page)),
+      (items) => setMyComments((prev) => [...(prev ?? []), ...items]),
+    );
+
+  const renderLoadMore = (key: PagedListKey, onClick: () => void) =>
+    hasMore[key] && (
+      <button
+        className={styles.loadMoreButton}
+        onClick={onClick}
+        disabled={isLoadingMore}
+      >
+        더 보기
+      </button>
+    );
 
   // 삭제 모드 토글
   const toggleDeleteMode = () => {
@@ -503,6 +631,7 @@ function MyPageContent() {
         setWantList((prev) =>
           prev.filter((anime) => !selectedAnimeIds.has(anime.aniId || 0)),
         );
+        setWantTotal((prev) => prev - selectedAnimeIds.size);
       } else if (activeTab === "binge") {
         // 정주행 탭: 시청 기록 완전 삭제 API 호출
         const deletePromises = Array.from(selectedAnimeIds).map((aniId) =>
@@ -941,7 +1070,8 @@ function MyPageContent() {
                       <div>
                         {!isDeleteMode ? (
                           <h3 className={styles.tabTitle}>
-                            작품 ({watchHistory.length})
+                            작품 ({watchHistory.length}
+                            {hasMore.recent ? "+" : ""})
                           </h3>
                         ) : (
                           <div className={styles.selectAllContainer}>
@@ -1020,6 +1150,7 @@ function MyPageContent() {
                             최근 본 작품이 없습니다
                           </div>
                         )}
+                        {renderLoadMore("recent", loadMoreRecent)}
                       </div>
                     )}
 
@@ -1027,7 +1158,7 @@ function MyPageContent() {
                       <div>
                         {!isDeleteMode ? (
                           <h3 className={styles.tabTitle}>
-                            작품 ({wantList.length})
+                            작품 ({wantTotal})
                           </h3>
                         ) : (
                           <div className={styles.selectAllContainer}>
@@ -1098,6 +1229,7 @@ function MyPageContent() {
                             보고싶은 작품이 없습니다
                           </div>
                         )}
+                        {renderLoadMore("want", loadMoreWant)}
                       </div>
                     )}
 
@@ -1353,7 +1485,7 @@ function MyPageContent() {
                       <div>
                         {!isDeleteMode ? (
                           <h3 className={styles.tabTitle}>
-                            내 별점 ({myRatings?.length ?? 0})
+                            내 별점 ({userStats?.ratingCount ?? 0})
                           </h3>
                         ) : (
                           <div className={styles.selectAllContainer}>
@@ -1445,6 +1577,7 @@ function MyPageContent() {
                         ) : (
                           <div className={styles.emptyState}>활동 없음</div>
                         )}
+                        {renderLoadMore("ratings", loadMoreRatings)}
                       </div>
                     )}
 
@@ -1452,7 +1585,7 @@ function MyPageContent() {
                       <div>
                         {!isDeleteMode ? (
                           <h3 className={styles.tabTitle}>
-                            리뷰 ({myReviews?.length ?? 0})
+                            리뷰 ({userStats?.reviewCount ?? 0})
                           </h3>
                         ) : (
                           <div className={styles.selectAllContainer}>
@@ -1665,6 +1798,7 @@ function MyPageContent() {
                         ) : (
                           <div className={styles.emptyState}>활동 없음</div>
                         )}
+                        {renderLoadMore("reviews", loadMoreReviews)}
                       </div>
                     )}
 
@@ -1676,7 +1810,7 @@ function MyPageContent() {
                               className={styles.tabTitle}
                               style={{ marginBottom: 0 }}
                             >
-                              댓글 ({myComments?.length ?? 0})
+                              댓글 ({userStats?.commentCount ?? 0})
                             </h3>
                           ) : (
                             <div className={styles.selectAllContainer}>
@@ -1948,6 +2082,7 @@ function MyPageContent() {
                         ) : (
                           <div className={styles.emptyState}>활동 없음</div>
                         )}
+                        {renderLoadMore("comments", loadMoreComments)}
                       </div>
                     )}
                   </div>

@@ -6,8 +6,11 @@ import styles from "./AnimeGrid.module.css";
 
 interface AnimeGridProps {
   animes: AnimeListItem[];
+  total: number; // 조건에 맞는 전체 개수. animes 는 지금까지 불러온 만큼이다
   isLoading: boolean;
   error: string | null;
+  loadMoreFailed: boolean;
+  onRetryLoadMore: () => void;
   searchQuery: string;
   selectedGenres: string[];
   selectedTags: string[];
@@ -25,8 +28,11 @@ interface AnimeGridProps {
  */
 export default function AnimeGrid({
   animes,
+  total,
   isLoading,
   error,
+  loadMoreFailed,
+  onRetryLoadMore,
   searchQuery,
   selectedGenres,
   selectedTags,
@@ -114,7 +120,7 @@ export default function AnimeGrid({
       {/* 검색 결과 헤더 */}
       <div className={styles.searchHeader}>
         <div className={styles.searchHeaderTop}>
-          <h2 className={styles.searchTitle}>검색 결과 ({animes.length}개)</h2>
+          <h2 className={styles.searchTitle}>검색 결과 ({total}개)</h2>
 
           {/* 정렬 옵션 */}
           <div className={styles.sortContainer}>
@@ -281,6 +287,15 @@ export default function AnimeGrid({
             });
         })()}
       </div>
+
+      {loadMoreFailed && (
+        <div className={styles.errorContainer}>
+          <div className={styles.errorMessage}>더 불러오지 못했습니다.</div>
+          <button onClick={onRetryLoadMore} className={styles.errorRetryButton}>
+            다시 시도
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -64,6 +64,9 @@ export default function FilterSidebar({
   const statuses = statusOptions ?? [];
   const types = typeOptions ?? [];
 
+  // 검색 API 는 장르와 태그만 받는다
+  const isSearching = searchQuery.trim() !== "";
+
   // 더보기 상태 관리
   const [showMoreGenres, setShowMoreGenres] = useState(false);
   const [showMoreTags, setShowMoreTags] = useState(false);
@@ -177,6 +180,7 @@ export default function FilterSidebar({
               <input
                 type="checkbox"
                 checked={selectedSeasons.includes(year.value)}
+                disabled={isSearching}
                 onChange={() => onSeasonChange(year.value)}
                 className={`${styles.checkbox} ${styles.yearCheckbox}`}
               />
@@ -203,6 +207,7 @@ export default function FilterSidebar({
               <input
                 type="checkbox"
                 checked={selectedStatuses.includes(status.key)}
+                disabled={isSearching}
                 onChange={() => onStatusChange(status.key)}
                 className={`${styles.checkbox} ${styles.statusCheckbox}`}
               />
@@ -229,6 +234,7 @@ export default function FilterSidebar({
               <input
                 type="checkbox"
                 checked={selectedTypes.includes(type.key)}
+                disabled={isSearching}
                 onChange={() => onTypeChange(type.key)}
                 className={`${styles.checkbox} ${styles.typeCheckbox}`}
               />
@@ -278,6 +284,7 @@ export default function FilterSidebar({
           selectedSeasons.forEach((season) => onSeasonChange(season));
         }}
         type="season"
+        disabled={isSearching}
       />
 
       {/* 상태 모달 */}
@@ -292,6 +299,7 @@ export default function FilterSidebar({
           selectedStatuses.forEach((status) => onStatusChange(status));
         }}
         type="status"
+        disabled={isSearching}
       />
 
       {/* 타입 모달 */}
@@ -306,6 +314,7 @@ export default function FilterSidebar({
           selectedTypes.forEach((type) => onTypeChange(type));
         }}
         type="type"
+        disabled={isSearching}
       />
     </div>
   );

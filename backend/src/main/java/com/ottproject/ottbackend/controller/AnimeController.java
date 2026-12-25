@@ -58,6 +58,8 @@ public class AnimeController {
             @RequestParam(required = false, name = "genreIds") List<Long> genreIds,
             @RequestParam(required = false) Double minRating,
             @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) Integer yearFrom,
+            @RequestParam(required = false) Integer yearTo,
             @RequestParam(required = false) Integer quarter,
             @RequestParam(required = false) String type,
             @RequestParam(required = false) Boolean isDub,
@@ -76,6 +78,8 @@ public class AnimeController {
                 genreIds,
                 minRating,
                 year,
+                yearFrom,
+                yearTo,
                 quarter,
                 type,
                 isDub,
@@ -124,6 +128,8 @@ public class AnimeController {
                             null, // genreIds
                             null, // minRating
                             null, // year
+                            null, // yearFrom
+                            null, // yearTo
                             null, // quarter
                             null, // type
                             null, // isDub

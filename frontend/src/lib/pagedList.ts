@@ -15,15 +15,36 @@ export function mergeFirstPage<T extends { id: number }>(
  * 받은 개수 다음 쪽을 읽어 아직 없는 항목만 돌려준다.
  * 그사이 글이 늘거나 지워지면 쪽의 경계가 밀리므로, 모두 이미 받은 쪽이면 그다음 쪽까지 읽는다.
  */
-export async function fetchMoreItems<T extends { id: number }>(
+export async function fetchUnseenItems<T>(
+  loaded: T[],
+  pageSize: number,
+  getId: (item: T) => number | string,
+  fetchPage: (page: number) => Promise<{ items: T[]; hasMore: boolean }>,
+): Promise<{ items: T[]; hasMore: boolean }> {
+  const ids = new Set(loaded.map(getId));
+  for (let page = Math.floor(loaded.length / pageSize); ; page++) {
+    const data = await fetchPage(page);
+    const items = data.items.filter((item) => !ids.has(getId(item)));
+    if (items.length > 0 || !data.hasMore)
+      return { items, hasMore: data.hasMore };
+  }
+}
+
+/** 전체 개수를 주는 목록(PagedResponse)의 다음 쪽 */
+export function fetchMoreItems<T extends { id: number }>(
   loaded: T[],
   fetchPage: (page: number) => Promise<PagedResponse<T>>,
-): Promise<{ items: T[]; hasMore: boolean }> {
-  const ids = new Set(loaded.map((item) => item.id));
-  for (let page = Math.floor(loaded.length / LIST_PAGE_SIZE); ; page++) {
-    const data = await fetchPage(page);
-    const items = data.items.filter((item) => !ids.has(item.id));
-    const hasMore = (page + 1) * LIST_PAGE_SIZE < data.total;
-    if (items.length > 0 || !hasMore) return { items, hasMore };
-  }
+) {
+  return fetchUnseenItems(
+    loaded,
+    LIST_PAGE_SIZE,
+    (item) => item.id,
+    async (page) => {
+      const data = await fetchPage(page);
+      return {
+        items: data.items,
+        hasMore: (page + 1) * LIST_PAGE_SIZE < data.total,
+      };
+    },
+  );
 }

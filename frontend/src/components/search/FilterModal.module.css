@@ -136,6 +136,12 @@
   border-color: #7c3aed;
 }
 
+.checkbox:disabled,
+.checkbox:disabled + .checkboxLabel {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .checkboxLabel {
   color: #ababab;
   font-size: 0.875rem;

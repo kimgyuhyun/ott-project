@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import AnimeDetailModal from "@/components/anime/AnimeDetailModal";
 import FilterSidebar from "@/components/search/FilterSidebar";
@@ -12,11 +12,28 @@ import {
   getYearOptions,
   getStatuses,
   getTypes,
-  getAnimeList,
   listAnime,
 } from "@/lib/api/anime";
 import { AnimeListItem } from "@/types/anime";
 import styles from "./TagsPage.module.css";
+
+const PAGE_SIZE = 10;
+
+/**
+ * 년도 필터 값을 목록 API 의 조건으로 바꾼다.
+ * 값은 서버의 년도 옵션이 주는 네 가지다: 2025-Q3, 2015, 2000s, before-2000
+ */
+const toYearParams = (value?: string) => {
+  if (!value) return {};
+  if (value.startsWith("before-"))
+    return { yearTo: Number(value.slice("before-".length)) - 1 };
+  if (value.endsWith("s")) {
+    const from = parseInt(value);
+    return { yearFrom: from, yearTo: from + 9 };
+  }
+  const [year, quarter] = value.split("-Q");
+  return { year: Number(year), quarter: quarter ? Number(quarter) : null };
+};
 
 /**
  * 태그별 검색 페이지
@@ -30,8 +47,11 @@ function TagsPageContent() {
     null,
   );
   const [animes, setAnimes] = useState<AnimeListItem[]>([]);
+  const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
+  const searchSeqRef = useRef(0); // 조건을 바꾸기 전에 보낸 요청의 응답을 버린다
 
   // 무한스크롤링을 위한 상태
   const [currentPage, setCurrentPage] = useState(0);
@@ -51,7 +71,8 @@ function TagsPageContent() {
   const [selectedSeasons, setSelectedSeasons] = useState<string[]>([]);
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const urlSearch = searchParams.get("search") ?? "";
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
   const [sortBy, setSortBy] = useState<string>("popular");
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
@@ -73,14 +94,14 @@ function TagsPageContent() {
     { key: string; label: string }[]
   >([]);
 
-  // URL 검색 파라미터 처리 및 초기 데이터 로드
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch]);
+
+  // 필터 옵션 로드. 목록은 아래의 executeSearch 만 읽는다.
   useEffect(() => {
     (async () => {
       try {
-        setIsLoading(true);
-        setError(null);
-
-        // 필터 옵션은 항상 로드 (검색어 유무와 무관)
         const [gs, ts, ss, yos, sts, tps] = await Promise.all([
           getGenres(),
           getTags(),
@@ -110,29 +131,13 @@ function TagsPageContent() {
         setYearOptions(Array.isArray(yos) ? yos : []);
         setStatusOptions(Array.isArray(sts) ? sts : []);
         setTypeOptions(Array.isArray(tps) ? tps : []);
-
-        // URL 검색어 처리
-        const urlSearch = searchParams.get("search");
-        if (urlSearch) {
-          setSearchQuery(urlSearch); // 상태 업데이트하면 useEffect(line 149)에서 자동 검색
-        } else {
-          // 검색어 없으면 초기 인기순 목록 로드
-          const listRaw = await getAnimeList(0, 20, "popular");
-          const list = listRaw.items;
-          console.log("[DEBUG] 초기 최종 list:", list);
-          setAnimes(list);
-        }
       } catch (e) {
-        console.error("초기 데이터 로드 실패", e);
-        setError("초기 데이터를 불러오지 못했습니다.");
-        setAnimes([]);
-      } finally {
-        setIsLoading(false);
+        console.error("필터 옵션 로드 실패", e);
       }
     })();
-  }, [searchParams]);
+  }, []);
 
-  // 필터 변경 시 자동 검색 실행 (searchQuery 제외)
+  // 검색어나 필터가 바뀌면 자동 검색 실행
   useEffect(() => {
     console.log("[DEBUG] 필터 변경 감지:", {
       selectedSeasons,
@@ -154,22 +159,19 @@ function TagsPageContent() {
     selectedType,
     filters,
     sortBy,
+    searchQuery,
   ]);
-
-  // searchQuery 변경 시 자동 검색 실행
-  useEffect(() => {
-    if (searchQuery.trim()) {
-      executeSearch();
-    }
-  }, [searchQuery]);
 
   // 애니메이션 검색 실행
   const executeSearch = async (isLoadMore: boolean = false) => {
+    const seq = isLoadMore ? searchSeqRef.current : ++searchSeqRef.current;
+    setLoadMoreFailed(false);
     try {
       if (isLoadMore) {
         setIsLoadingMore(true);
       } else {
         setIsLoading(true);
+        setIsLoadingMore(false); // 버려진 더 불러오기는 이 값을 끄지 않는다
         setCurrentPage(0); // 새 검색 시 페이지 초기화
       }
       setError(null);
@@ -196,6 +198,7 @@ function TagsPageContent() {
       };
 
       let collected: AnimeListItem[] = [];
+      let totalCount = 0;
       const page = isLoadMore ? currentPage + 1 : 0;
 
       // 정렬 값을 백엔드 API 형식으로 변환
@@ -216,35 +219,19 @@ function TagsPageContent() {
       if (searchQuery.trim()) {
         const raw = await searchContent(
           searchQuery.trim(),
-          undefined,
-          undefined,
+          selectedGenreIds,
+          selectedTagIds,
           getSortValue(sortBy),
           page,
-          10,
+          PAGE_SIZE,
         );
         collected = normalizeToArray(raw);
+        totalCount = (raw as { total?: number }).total ?? 0;
       } else {
-        // selectedSeasons에서 년도와 분기 추출 (2025-Q3 -> year: 2025, quarter: 3)
-        let yearFromSeasons = null;
-        let quarterFromSeasons = null;
-
-        if (selectedSeasons.length > 0) {
-          const season = selectedSeasons[0]; // 첫 번째 선택된 시즌 사용
-          if (season.includes("-Q")) {
-            const [year, quarter] = season.split("-Q");
-            yearFromSeasons = parseInt(year);
-            quarterFromSeasons = parseInt(quarter);
-          } else {
-            yearFromSeasons = parseInt(season);
-          }
-        }
-
         console.log("[DEBUG] 필터 값들:", {
           selectedSeasons,
           selectedStatuses,
           selectedTypes,
-          yearFromSeasons,
-          quarterFromSeasons,
           selectedYear,
           selectedStatus,
           selectedType,
@@ -255,14 +242,15 @@ function TagsPageContent() {
         const list = await listAnime({
           genreIds: selectedGenreIds.length > 0 ? selectedGenreIds : null,
           tagIds: selectedTagIds.length > 0 ? selectedTagIds : null,
-          year: yearFromSeasons || selectedYear,
-          quarter: quarterFromSeasons,
+          year: selectedYear,
+          ...toYearParams(selectedSeasons[0]),
+          isExclusive: filters.membership ? true : null,
           status:
             selectedStatuses.length > 0 ? selectedStatuses[0] : selectedStatus,
           type: selectedTypes.length > 0 ? selectedTypes[0] : selectedType,
           sort: getSortValue(sortBy),
           page: page,
-          size: 10,
+          size: PAGE_SIZE,
           cursorId: isLoadMore ? (cursorId ?? undefined) : undefined,
           cursorRating:
             isLoadMore && sortBy === "rating"
@@ -271,17 +259,11 @@ function TagsPageContent() {
         });
         console.log("[DEBUG] listAnime 응답:", list);
         collected = list.items;
+        totalCount = list.total;
         console.log("[DEBUG] 최종 collected:", collected);
       }
 
-      // 백엔드에서 이미 필터링된 결과이므로 클라이언트 측 필터링은 최소화
-      // 연도, 상태, 타입은 백엔드에서 처리됨
-
-      // 고급 필터만 클라이언트에서 처리 (백엔드에서 지원하지 않는 필터들)
-      // 참고: 과거의 watchable 필터는 AnimeListDto 에 없는 status 필드를 참조해 실제로는 동작하지 않아 제거함
-      if (filters.membership) {
-        collected = collected.filter((anime) => anime.isExclusive === true);
-      }
+      if (seq !== searchSeqRef.current) return;
 
       let uniqueResults: AnimeListItem[] = [];
       if (Array.isArray(collected)) {
@@ -296,7 +278,13 @@ function TagsPageContent() {
 
       // 무한스크롤링 처리 + 커서 업데이트
       if (isLoadMore) {
-        setAnimes((prev) => [...prev, ...uniqueResults]);
+        setAnimes((prev) => {
+          const seen = new Set(prev.map((anime) => anime.aniId));
+          return [
+            ...prev,
+            ...uniqueResults.filter((anime) => !seen.has(anime.aniId)),
+          ];
+        });
         setCurrentPage(page);
       } else {
         setAnimes(uniqueResults);
@@ -314,8 +302,8 @@ function TagsPageContent() {
         setCursorRating(typeof lastRating === "number" ? lastRating : null);
       }
 
-      // 더 불러올 데이터가 있는지 확인 (10개 미만이면 끝)
-      setHasMore(uniqueResults.length === 10);
+      setTotal(totalCount);
+      setHasMore((page + 1) * PAGE_SIZE < totalCount);
 
       if (
         (searchQuery.trim() ||
@@ -330,12 +318,16 @@ function TagsPageContent() {
         });
       }
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       console.error("애니메이션 검색 실패:", err);
-      setError("검색에 실패했습니다. 다시 시도해주세요.");
-      if (!isLoadMore) {
+      if (isLoadMore) {
+        setLoadMoreFailed(true); // 보던 목록은 그대로 둔다
+      } else {
+        setError("검색에 실패했습니다. 다시 시도해주세요.");
         setAnimes([]);
       }
     } finally {
+      if (seq !== searchSeqRef.current) return;
       if (isLoadMore) {
         setIsLoadingMore(false);
       } else {
@@ -382,29 +374,21 @@ function TagsPageContent() {
     setSelectedStatus(status);
   const handleTypeChange = (type: string | null) => setSelectedType(type);
 
-  // 시즌/상태/타입 다중 선택 핸들러
+  // 시즌/상태/타입 선택 핸들러. 서버가 하나씩만 받으므로 하나만 고른다
   const handleSeasonToggle = (season: string) => {
     setSelectedSeasons((prev: string[]) =>
-      prev.includes(season)
-        ? prev.filter((s: string) => s !== season)
-        : [...prev, season],
+      prev.includes(season) ? [] : [season],
     );
   };
 
   const handleStatusToggle = (status: string) => {
     setSelectedStatuses((prev: string[]) =>
-      prev.includes(status)
-        ? prev.filter((s: string) => s !== status)
-        : [...prev, status],
+      prev.includes(status) ? [] : [status],
     );
   };
 
   const handleTypeToggle = (type: string) => {
-    setSelectedTypes((prev: string[]) =>
-      prev.includes(type)
-        ? prev.filter((t: string) => t !== type)
-        : [...prev, type],
-    );
+    setSelectedTypes((prev: string[]) => (prev.includes(type) ? [] : [type]));
   };
 
   // 필터 초기화
@@ -430,7 +414,8 @@ function TagsPageContent() {
 
   // 스크롤 이벤트 감지하여 무한스크롤링 처리
   const handleScroll = () => {
-    if (isLoadingMore || !hasMore || isLoading) return; // 로딩 중이면 추가 호출 방지
+    // 로딩 중이면 추가 호출 방지. 실패한 뒤에는 스크롤마다 되풀이하지 않고 "다시 시도" 를 기다린다
+    if (isLoadingMore || !hasMore || isLoading || loadMoreFailed) return;
 
     const scrollTop = window.scrollY;
     const windowHeight = window.innerHeight;
@@ -459,7 +444,7 @@ function TagsPageContent() {
       window.removeEventListener("scroll", debouncedHandleScroll);
       window.clearTimeout(timeoutId);
     };
-  }, [currentPage, hasMore, isLoadingMore, isLoading]);
+  }, [currentPage, hasMore, isLoadingMore, isLoading, loadMoreFailed]);
 
   // 애니메이션 클릭 핸들러
   const handleAnimeClick = (anime: AnimeListItem) => {
@@ -502,8 +487,11 @@ function TagsPageContent() {
           {/* 우측 애니메이션 그리드 */}
           <AnimeGrid
             animes={animes}
+            total={total}
             isLoading={isLoading}
             error={error}
+            loadMoreFailed={loadMoreFailed}
+            onRetryLoadMore={() => executeSearch(true)}
             searchQuery={searchQuery}
             selectedGenres={selectedGenreIds.map(
               (id: number) =>
