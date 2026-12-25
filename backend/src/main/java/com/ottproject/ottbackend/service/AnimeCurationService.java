@@ -115,11 +115,20 @@ public class AnimeCurationService {
         if (request.getIsExclusive() != null) anime.setIsExclusive(request.getIsExclusive());
         if (request.getIsPopular() != null) anime.setIsPopular(request.getIsPopular());
         if (request.getIsNew() != null) anime.setIsNew(request.getIsNew());
-        if (request.getIsCompleted() != null) anime.setIsCompleted(request.getIsCompleted());
         if (request.getIsSubtitle() != null) anime.setIsSubtitle(request.getIsSubtitle());
         if (request.getIsDub() != null) anime.setIsDub(request.getIsDub());
         if (request.getIsSimulcast() != null) anime.setIsSimulcast(request.getIsSimulcast());
         if (request.getIsActive() != null) anime.setIsActive(request.getIsActive());
+
+        // 방영 상태/완결: 재수집이 갱신하는 값이라, 운영자가 실제로 고쳤으면 이후 재수집에서 뺀다.
+        if (request.getStatus() != null && request.getStatus() != anime.getStatus()) {
+            anime.setStatus(request.getStatus());
+            anime.setStatusCurated(Boolean.TRUE);
+        }
+        if (request.getIsCompleted() != null && !request.getIsCompleted().equals(anime.getIsCompleted())) {
+            anime.setIsCompleted(request.getIsCompleted());
+            anime.setStatusCurated(Boolean.TRUE);
+        }
 
         // 운영자가 콘텐츠를 실제로 고쳤을 때만 보강 제외 대상으로 표시한다.
         // 배지만 토글했다고 켜면 그 작품의 콘텐츠 보강이 영구히 막혀버린다.

@@ -8,6 +8,7 @@ import com.ottproject.ottbackend.entity.Anime;
 import com.ottproject.ottbackend.enums.SyncOrigin;
 import com.querydsl.core.BooleanBuilder;
 import com.querydsl.core.types.dsl.BooleanExpression;
+import com.querydsl.core.types.dsl.CaseBuilder;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import com.querydsl.jpa.impl.JPAUpdateClause;
 import java.time.LocalDateTime;
@@ -88,7 +89,16 @@ public class AnimeCurationQueryRepository {
         if (request.getIsExclusive() != null) update.set(anime.isExclusive, request.getIsExclusive());
         if (request.getIsPopular() != null) update.set(anime.isPopular, request.getIsPopular());
         if (request.getIsNew() != null) update.set(anime.isNew, request.getIsNew());
-        if (request.getIsCompleted() != null) update.set(anime.isCompleted, request.getIsCompleted());
+        if (request.getIsCompleted() != null) {
+            // 재수집이 갱신하는 값이다. 실제로 바뀌는 작품만 재수집에서 뺀다.
+            update.set(
+                    anime.statusCurated,
+                    new CaseBuilder()
+                            .when(anime.isCompleted.ne(request.getIsCompleted()))
+                            .then(true)
+                            .otherwise(anime.statusCurated));
+            update.set(anime.isCompleted, request.getIsCompleted());
+        }
         if (request.getIsSubtitle() != null) update.set(anime.isSubtitle, request.getIsSubtitle());
         if (request.getIsDub() != null) update.set(anime.isDub, request.getIsDub());
         if (request.getIsSimulcast() != null) update.set(anime.isSimulcast, request.getIsSimulcast());

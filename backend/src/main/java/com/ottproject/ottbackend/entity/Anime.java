@@ -150,6 +150,10 @@ public class Anime {
     @Column(nullable = false)
     private Boolean curated = Boolean.FALSE; // 운영자 큐레이션 여부
 
+    // 운영자가 방영 상태나 완결 여부를 직접 고친 작품 표시. true 면 재수집이 방영 정보를 덮어쓰지 않는다.
+    @Column(nullable = false)
+    private Boolean statusCurated = Boolean.FALSE;
+
     @CreatedDate // 생성일시 자동 설정
     @Column(nullable = false)
     private java.time.LocalDateTime createdAt; // 생성일시
@@ -471,5 +475,24 @@ public class Anime {
         anime.updatedAt = java.time.LocalDateTime.now();
 
         return anime;
+    }
+
+    /**
+     * 다시 수집한 방영 정보를 반영한다. 운영자가 방영 상태를 직접 고친 작품은 그대로 둔다.
+     *
+     * @param endDate 수집처가 아직 모르면 null. 있던 값을 지우지 않는다
+     * @param totalEpisodes 수집처가 아직 모르면 null. 있던 값을 지우지 않는다
+     * @return 반영했는지 여부
+     */
+    public boolean refreshAiring(
+            com.ottproject.ottbackend.enums.AnimeStatus status, java.time.LocalDate endDate, Integer totalEpisodes) {
+        if (statusCurated) {
+            return false;
+        }
+        this.status = status;
+        this.isCompleted = status == com.ottproject.ottbackend.enums.AnimeStatus.COMPLETED;
+        if (endDate != null) this.endDate = endDate;
+        if (totalEpisodes != null) this.totalEpisodes = totalEpisodes;
+        return true;
     }
 }

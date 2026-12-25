@@ -27,6 +27,7 @@ type FormState = {
   fullSynopsis: string;
   posterUrl: string;
   backdropUrl: string;
+  status: AdminAnimeDetail["status"];
   isActive: boolean;
   isExclusive: boolean;
   isPopular: boolean;
@@ -45,6 +46,7 @@ const toForm = (a: AdminAnimeDetail): FormState => ({
   fullSynopsis: a.fullSynopsis ?? "",
   posterUrl: a.posterUrl ?? "",
   backdropUrl: a.backdropUrl ?? "",
+  status: a.status,
   isActive: a.isActive,
   isExclusive: a.isExclusive,
   isPopular: a.isPopular,
@@ -64,6 +66,7 @@ const FIELD_LABELS: Record<keyof FormState, string> = {
   fullSynopsis: "전체 줄거리",
   posterUrl: "포스터 URL",
   backdropUrl: "배경 이미지 URL",
+  status: "방영 상태",
   isActive: "사용자에게 노출",
   isExclusive: "독점",
   isPopular: "인기",
@@ -72,6 +75,13 @@ const FIELD_LABELS: Record<keyof FormState, string> = {
   isSubtitle: "자막",
   isDub: "더빙",
   isSimulcast: "동시방영",
+};
+
+const STATUS_LABELS: Record<FormState["status"], string> = {
+  ONGOING: "방영중",
+  COMPLETED: "완결",
+  UPCOMING: "방영예정",
+  HIATUS: "방영중단",
 };
 
 const CONFLICT_KEYS = Object.keys(FIELD_LABELS) as (keyof FormState)[];
@@ -201,6 +211,7 @@ export default function AnimeCurationEditModal({
     booleanKeys.forEach((key) => {
       if (form[key] !== original[key]) request[key] = form[key];
     });
+    if (form.status !== original.status) request.status = form.status;
 
     return request;
   };
@@ -260,6 +271,8 @@ export default function AnimeCurationEditModal({
       if (isContentKey(key)) {
         const mine = form[key].trim();
         if (mine) request[key] = mine; // 빈 문자열은 "지우기"가 아니라 "변경 없음"이라 보내지 않는다
+      } else if (key === "status") {
+        request.status = form.status;
       } else {
         request[key] = form[key];
       }
@@ -416,6 +429,33 @@ export default function AnimeCurationEditModal({
               />
             </div>
 
+            <div className={styles.modalField}>
+              <label className={styles.filterLabel} htmlFor="curation-status">
+                방영 상태
+              </label>
+              <select
+                id="curation-status"
+                className={styles.select}
+                value={form.status}
+                onChange={(e) => {
+                  const status = e.target.value as FormState["status"];
+                  setField("status", status);
+                  setField("isCompleted", status === "COMPLETED"); // 두 값이 어긋나지 않게 함께 맞춘다
+                }}
+                disabled={saving}
+              >
+                {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <span style={{ color: "#6f7681", fontSize: 11 }}>
+                방영 상태나 완결을 바꾸면 이후 동기화가 이 작품의 방영 정보를
+                바꾸지 않습니다.
+              </span>
+            </div>
+
             <label
               className={styles.filterLabel}
               style={{ display: "block", marginTop: 6 }}
@@ -497,7 +537,14 @@ export default function AnimeCurationEditModal({
                             }
                           />{" "}
                           {option === "mine" ? "내 값" : "서버 값"}:{" "}
-                          {display(option === "mine" ? form[key] : serverValue)}
+                          {key === "status"
+                            ? STATUS_LABELS[
+                                (option === "mine" ? form : conflict.server)
+                                  .status
+                              ]
+                            : display(
+                                option === "mine" ? form[key] : serverValue,
+                              )}
                         </label>
                       ))}
                     </div>

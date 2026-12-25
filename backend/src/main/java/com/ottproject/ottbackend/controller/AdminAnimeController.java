@@ -147,7 +147,9 @@ public class AdminAnimeController {
     /**
      * 단일 애니메이션 동기화
      */
-    @Operation(summary = "단일 애니메이션 동기화", description = "특정 MAL ID의 애니메이션을 Jikan API에서 수집하여 DB에 저장합니다.")
+    @Operation(
+            summary = "단일 애니메이션 동기화",
+            description = "특정 MAL ID의 애니메이션을 Jikan API에서 수집하여 DB에 저장합니다. 이미 있으면 방영 정보만 갱신합니다.")
     @ApiResponse(responseCode = "200", description = "동기화 성공")
     @ApiResponse(responseCode = "500", description = "수집 실패(외부 API/DB 오류)")
     @PostMapping("/sync/{malId}")
@@ -165,7 +167,7 @@ public class AdminAnimeController {
             return ResponseEntity.ok(new SyncResult(true, "동기화 성공", malId));
         } else {
             log.warn("애니메이션 동기화 실패: MAL ID {}", malId);
-            return ResponseEntity.ok(new SyncResult(false, "동기화 실패 (이미 존재하거나 19금 콘텐츠)", malId));
+            return ResponseEntity.ok(new SyncResult(false, "동기화 실패 (이미 존재하거나 운영자가 방영 상태를 고친 작품, 19금 콘텐츠)", malId));
         }
     }
 
