@@ -144,7 +144,7 @@
   color: #ffffff;
 }
 
-/* 결제 수단 변경 버튼 */
+/* 멤버십 변경 버튼 */
 .changePaymentMethodButton {
   background: #2d2d2d;
   color: #ffffff;
@@ -977,6 +977,23 @@
   font-size: 14px;
   line-height: 1.5;
   margin: 0;
+}
+
+/* 연체 안내의 다시 결제하기 */
+.repayLink {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 12px 24px;
+  border-radius: 8px;
+  background: #816bff;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.repayLink:hover {
+  background: #6b5bc7;
 }
 
 /* 결제수단 아이콘 이미지 */

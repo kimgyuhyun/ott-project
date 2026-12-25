@@ -12,7 +12,6 @@ import {
   type UserMembership,
 } from "@/lib/api/membership";
 import CancelPlanChangeModal from "@/components/membership/CancelPlanChangeModal";
-import PaymentMethodChangeModal from "@/components/membership/PaymentMethodChangeModal";
 import CancelMembershipModal from "@/components/membership/CancelMembershipModal";
 import { useAuth } from "@/lib/AuthContext";
 import styles from "./manage.module.css";
@@ -37,8 +36,6 @@ export default function MembershipManagePage() {
   } = useMembershipData();
   const { user } = useAuth();
   const [isCancelling, setIsCancelling] = useState(false);
-  const [isPaymentMethodModalOpen, setIsPaymentMethodModalOpen] =
-    useState(false);
   const [showCancelChangeModal, setShowCancelChangeModal] = useState(false);
   const [isCancellingChange, setIsCancellingChange] = useState(false);
   const [showCancelMembershipModal, setShowCancelMembershipModal] =
@@ -119,11 +116,6 @@ export default function MembershipManagePage() {
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}.${m}.${day}`;
   }, [userMembership]);
-
-  // 결제 수단 변경 핸들러 (모달 열기)
-  const handleChangePaymentMethod = () => {
-    setIsPaymentMethodModalOpen(true);
-  };
 
   // 전환 예약 취소 처리
   const handleCancelScheduledChange = async () => {
@@ -546,6 +538,9 @@ export default function MembershipManagePage() {
                   결제수단으로 결제를 다시 시도합니다. 해지하면 이후 결제
                   재시도는 진행되지 않습니다.
                 </p>
+                <Link href="/membership" className={styles.repayLink}>
+                  다시 결제하기
+                </Link>
               </div>
             </div>
           )}
@@ -620,14 +615,6 @@ export default function MembershipManagePage() {
                   </span>
                 </div>
               )}
-
-              {/* 결제 수단 변경 버튼 */}
-              <button
-                className={styles.changePaymentMethodButton}
-                onClick={handleChangePaymentMethod}
-              >
-                결제 수단 변경
-              </button>
             </div>
           </div>
 
@@ -753,14 +740,6 @@ export default function MembershipManagePage() {
           </Link>
         </div>
       </div>
-
-      {/* 결제 수단 변경 모달 */}
-      <PaymentMethodChangeModal
-        isOpen={isPaymentMethodModalOpen}
-        onClose={() => setIsPaymentMethodModalOpen(false)}
-        paymentMethods={paymentMethods}
-        onRefresh={reloadUserMembership}
-      />
 
       <CancelPlanChangeModal
         isOpen={showCancelChangeModal}
