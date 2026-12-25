@@ -60,8 +60,7 @@ import org.springframework.web.server.ResponseStatusException;
  * 지키려는 규칙(웹훅 상태 전이)
  * - 같은 eventId 는 두 번 처리되지 않는다(멱등) — 결제사 웹훅은 중복 전송이 정상 동작이다
  * - 금액이 결제 레코드와 다르면 거부한다 — 위조/변조 웹훅 방어
- * - FAILED → 결제 FAILED + 활성 구독 PAST_DUE(재시도는 배치가 수행)
- * - CANCELED → 자동갱신 중단 + 말일 해지 예약(즉시 해지 아님)
+ * - 확정된 적 없는 결제의 FAILED/CANCELED → 결제만 닫는다. 그 결제가 구독에 준 것이 없으므로 구독은 그대로다
  * - REFUNDED → 결제 REFUNDED + 그 결제의 기간 차감, 남은 기간이 없으면 구독 즉시 해지(정책)
  *
  * SUCCEEDED 는 markSucceededAndProvision(구독 프로비저닝/아웃박스)으로 수렴한다.
@@ -216,28 +215,26 @@ class PaymentCommandServiceTest {
     }
 
     @Test
-    @DisplayName("FAILED 웹훅 - 결제는 FAILED, 활성 구독은 PAST_DUE 로 전환된다")
-    void failedTransitionsPaymentAndSubscription() {
+    @DisplayName("FAILED 웹훅 - 결제만 FAILED 로 닫고 구독은 건드리지 않는다")
+    void failedClosesPaymentOnly() {
         Payment payment = pendingPayment();
-        MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
-                .willReturn(Optional.of(sub));
 
         service.applyWebhookEvent(1L, event(PaymentStatus.FAILED));
 
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
         assertThat(payment.getFailedAt()).isEqualTo(NOW);
-        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.PAST_DUE);
+        verifyNoInteractions(subscriptionRepository);
         verify(idempotencyKeyRepository).saveAndFlush(any()); // 처리 전 멱등키 선삽입
     }
 
     @Test
     @DisplayName("멱등키 선삽입이 유니크 제약에 걸리면 전용 예외로 좁혀 던진다 - 컨트롤러가 200 으로 흡수할 대상")
     void concurrentWebhookLosesRaceOnIdempotencyKey() {
+        Payment payment = pendingPayment();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty()); // 빠른 경로는 통과
-        given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(pendingPayment()));
+        given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
         // 같은 eventId 를 다른 요청이 먼저 넣어 커밋한 상황
         given(idempotencyKeyRepository.saveAndFlush(any()))
                 .willThrow(new DataIntegrityViolationException("ux_idempotency_key"));
@@ -246,26 +243,21 @@ class PaymentCommandServiceTest {
                 .isInstanceOf(DuplicateWebhookEventException.class); // DataIntegrityViolationException 그대로 새면 안 된다
 
         // 선삽입이 실패했으므로 상태 전이는 시작조차 하지 않는다
-        verify(subscriptionRepository, never()).findActiveEffectiveByUserForUpdate(anyLong(), any(), any());
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
     }
 
     @Test
-    @DisplayName("CANCELED 웹훅 - 즉시 해지가 아니라 자동갱신 중단 + 말일 해지 예약")
-    void canceledStopsAutoRenewButKeepsSubscriptionUntilPeriodEnd() {
+    @DisplayName("확정된 적 없는 결제의 CANCELED 웹훅 - 결제만 CANCELED 로 닫고 구독은 건드리지 않는다")
+    void canceledClosesUnconfirmedPaymentOnly() {
         Payment payment = pendingPayment();
-        MembershipSubscription sub = activeSubscription();
         given(idempotencyKeyRepository.findByKeyValue("evt-1")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(1L, MembershipSubscriptionStatus.ACTIVE, NOW))
-                .willReturn(Optional.of(sub));
 
         service.applyWebhookEvent(1L, event(PaymentStatus.CANCELED));
 
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.CANCELED);
-        assertThat(sub.isAutoRenew()).isFalse();
-        assertThat(sub.isCancelAtPeriodEnd()).isTrue();
-        // 말일까지는 구독 유지: 상태는 그대로 ACTIVE
-        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.ACTIVE);
+        assertThat(payment.getCanceledAt()).isEqualTo(NOW);
+        verifyNoInteractions(subscriptionRepository);
     }
 
     @Test
@@ -441,8 +433,7 @@ class PaymentCommandServiceTest {
 
     // ===== 웹훅 진입점(processWebhook): 실패/취소 웹훅 위조 방어 =====
     //
-    // 공격 시나리오: merchant_uid만 맞히면 서명 없는 웹훅으로 남의 결제를 FAILED 로 만들어
-    // 구독을 PAST_DUE 로 떨어뜨리고 시청을 차단할 수 있었다(성공 웹훅만 API 재검증했음).
+    // 웹훅에는 서명이 없어 주장을 그대로 믿을 수 없다. 결제사에 남은 상태와 거래 번호가 모두 같을 때만 반영한다.
 
     private String iamportBody(String status) {
         return "{\"imp_uid\":\"imp_1\",\"merchant_uid\":\"sess_1\",\"status\":\"" + status + "\"}";
@@ -452,6 +443,7 @@ class PaymentCommandServiceTest {
         PaymentGateway.ReconcileResult r = new PaymentGateway.ReconcileResult();
         r.found = found;
         r.status = status;
+        r.providerPaymentId = found ? "imp_1" : null;
         return r;
     }
 
@@ -487,25 +479,21 @@ class PaymentCommandServiceTest {
     void genuineFailedWebhookIsApplied() {
         Payment payment = pendingPayment();
         ReflectionTestUtils.setField(payment, "id", 1L); // PK 는 영속화가 채우는 값이라 테스트에서만 주입
-        MembershipSubscription sub = activeSubscription();
         given(paymentGateway.verifyWebhookBasicValidation(any(), any())).willReturn(true);
         given(paymentGateway.findPaymentBySessionId("sess_1"))
                 .willReturn(reconcile(true, PaymentGateway.ReconcileStatus.FAILED));
         given(paymentQueryMapper.findByProviderSessionId("sess_1")).willReturn(payment);
         given(idempotencyKeyRepository.findByKeyValue("imp_1:FAILED")).willReturn(Optional.empty());
         given(paymentRepository.findByIdForUpdate(1L)).willReturn(Optional.of(payment));
-        given(subscriptionRepository.findActiveEffectiveByUserForUpdate(
-                        eq(1L), eq(MembershipSubscriptionStatus.ACTIVE), any()))
-                .willReturn(Optional.of(sub));
 
         service.processWebhook(new HttpHeaders(), iamportBody("failed"));
 
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
-        assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.PAST_DUE);
+        verifyNoInteractions(subscriptionRepository);
     }
 
     @Test
-    @DisplayName("위조 cancelled 웹훅 - 아임포트가 paid 라고 하면 400 거부(임의 해지 예약 방어)")
+    @DisplayName("위조 cancelled 웹훅 - 아임포트가 paid 라고 하면 400 거부(임의 환불 처리 방어)")
     void forgedCanceledWebhookIsRejected() {
         given(paymentGateway.verifyWebhookBasicValidation(any(), any())).willReturn(true);
         given(paymentGateway.findPaymentBySessionId("sess_1"))

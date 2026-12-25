@@ -386,7 +386,6 @@ class SubscriptionSettlementTest {
 
     enum SubscriptionWriter {
         CONFIRM_PRORATION,
-        WEBHOOK_FAILED,
         WEBHOOK_CANCELED,
         WEBHOOK_REFUNDED,
         CONFIRM_REFUNDED,
@@ -406,12 +405,8 @@ class SubscriptionSettlementTest {
                 Long paymentId = prorationCheckout(userId);
                 return () -> prorationPaymentService.confirmProrationPayment(userId, paymentId, "imp_1");
             }
-            case WEBHOOK_FAILED -> {
-                Long paymentId = checkoutPayment(userId, "PENDING");
-                return () -> webhook(paymentId, PaymentStatus.FAILED);
-            }
             case WEBHOOK_CANCELED -> {
-                Long paymentId = checkoutPayment(userId, "PENDING");
+                Long paymentId = checkoutPayment(userId, "SUCCEEDED");
                 return () -> webhook(paymentId, PaymentStatus.CANCELED);
             }
             case WEBHOOK_REFUNDED -> {
@@ -1213,6 +1208,114 @@ class SubscriptionSettlementTest {
 
         assertThat(confirmStatus(otherId, paymentId)).isEqualTo(403);
         assertThat(confirmStatus(userId, paymentId + 1)).isEqualTo(404);
+    }
+
+    // ===== 실패·취소 웹훅 =====
+
+    @Test
+    @DisplayName("결제사 콘솔에서 확정된 차액을 취소하면 환불로 기록하고 올리기 전 플랜으로 되돌린다")
+    void consoleCancelOfProration_revertsPlan() {
+        Long userId = subscriber("console-cancel@example.com");
+        LocalDateTime paidUntil = endAt(userId);
+        Long paymentId = prorationCheckout(userId);
+        completeProration(userId, paymentId, "imp_1");
+
+        cancelInConsole(paymentId, "imp_1");
+        cancelInConsole(paymentId, "imp_1"); // 재전송
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(true);
+        assertThat(endAt(userId)).isEqualTo(paidUntil);
+    }
+
+    @Test
+    @DisplayName("콘솔에서 차액을 취소해도 그 뒤에 낸 프리미엄 결제가 있으면 플랜을 유지하고, 그 결제까지 취소하면 되돌린다")
+    void consoleCancelOfProration_keepsPlanWhileLaterPaymentRemains() {
+        Long userId = subscriber("console-cancel-all@example.com");
+        Long later = openCheckout(userId, premium);
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_2");
+        confirmCheckout(ConfirmPath.CLIENT, userId, later);
+
+        cancelInConsole(proration, "imp_2");
+        assertThat(paymentStatus(proration)).isEqualTo("REFUNDED");
+        assertThat(planCode(userId)).isEqualTo(premium);
+
+        cancelInConsole(later, "imp_1");
+        assertThat(paymentStatus(later)).isEqualTo("REFUNDED");
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FAILED, FAILED", "CANCELLED, CANCELED"})
+    @DisplayName("24시간을 넘긴 차액이 결제사에서 실패·취소로 확인되면 대사가 결제만 닫는다")
+    void expiredProrationClosedByGateway_isClosed(PaymentGateway.ReconcileStatus gatewayStatus, String expected) {
+        Long userId = subscriber("expired-proration@example.com");
+        Long paymentId = prorationCheckout(userId);
+        createdMinutesAgo(paymentId, 25 * 60);
+        Map<String, Object> before = subscription(userId);
+        givenGatewayRecord(gatewayStatus, prorationAmount(paymentId));
+
+        paymentReconciliationService.reconcilePendingPayments();
+
+        assertThat(paymentStatus(paymentId)).isEqualTo(expected);
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "FAILED, failed, FAILED, false",
+        "CANCELLED, cancelled, CANCELED, false",
+        "FAILED, failed, FAILED, true",
+        "CANCELLED, cancelled, CANCELED, true"
+    })
+    @DisplayName("확정된 적 없는 결제의 실패·취소 웹훅은 그 결제만 닫고 다른 결제로 산 구독을 바꾸지 않는다")
+    void failureWebhookOfUnconfirmedPayment_doesNotTouchSubscription(
+            PaymentGateway.ReconcileStatus gatewayStatus, String webhookStatus, String expected, boolean proration) {
+        Long userId = subscriber("other-webhook@example.com");
+        Long paymentId = proration ? prorationCheckout(userId) : openCheckout(userId, basic);
+        Map<String, Object> before = subscription(userId);
+        givenGatewayRecord(gatewayStatus, prorationAmount(paymentId));
+
+        gatewayWebhook(paymentId, "imp_1", webhookStatus);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo(expected);
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("확정된 결제에 실패 통지가 뒤늦게 반영돼도 결제와 플랜은 그대로다")
+    void lateFailureWebhook_doesNotOverwriteConfirmedPayment() {
+        Long userId = subscriber("late-failure@example.com");
+        Long paymentId = prorationCheckout(userId);
+        completeProration(userId, paymentId, "imp_1");
+
+        webhook(paymentId, PaymentStatus.FAILED);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("다른 결제의 거래 번호가 적힌 취소 웹훅은 거절하고, 그 거래의 진짜 취소 웹훅은 그대로 처리한다")
+    void webhookWithOtherTransaction_isRejected() {
+        Long userId = subscriber("own-cancel@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        Long otherPayment = openCheckout(subscriber("other-cancel@example.com"), basic);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.CANCELLED, BASIC_PRICE, "imp_2");
+
+        Throwable rejected = catchThrowable(() -> gatewayWebhook(otherPayment, "imp_1", "cancelled"));
+        cancelInConsole(proration, "imp_1");
+
+        assertThat(paymentStatus(proration)).isEqualTo("REFUNDED");
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(rejected).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) rejected).getStatusCode().value()).isEqualTo(400);
+        assertThat(paymentStatus(otherPayment)).isEqualTo("PENDING");
     }
 
     // ===== 결제 1건 환불 =====
@@ -2041,10 +2144,14 @@ class SubscriptionSettlementTest {
 
     /** 결제사 역조회가 돌려줄 결제 기록 */
     private void givenGatewayRecord(PaymentGateway.ReconcileStatus status, long amount) {
+        givenGatewayRecord(status, amount, "imp_1");
+    }
+
+    private void givenGatewayRecord(PaymentGateway.ReconcileStatus status, long amount, String impUid) {
         PaymentGateway.ReconcileResult record = new PaymentGateway.ReconcileResult();
         record.found = true;
         record.status = status;
-        record.providerPaymentId = "imp_1";
+        record.providerPaymentId = impUid;
         record.amount = amount;
         given(paymentGateway.findPaymentBySessionId(any())).willReturn(record);
     }
@@ -2196,6 +2303,23 @@ class SubscriptionSettlementTest {
                 })
                 .given(paymentGateway)
                 .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
+    }
+
+    /** 결제사 원문 형식의 웹훅을 받는다. 결제사에 실제로 어떻게 남아 있는지는 givenGatewayRecord 로 정한다. */
+    private void gatewayWebhook(Long paymentId, String impUid, String status) {
+        given(paymentGateway.verifyWebhookBasicValidation(any(), any())).willReturn(true);
+        paymentCommandService.processWebhook(new HttpHeaders(), webhookBody(paymentId, impUid, status));
+    }
+
+    private String webhookBody(Long paymentId, String impUid, String status) {
+        return "{\"imp_uid\":\"" + impUid + "\",\"merchant_uid\":\"" + sessionId(paymentId) + "\",\"status\":\""
+                + status + "\"}";
+    }
+
+    /** 운영자가 결제사 콘솔에서 결제를 취소해 취소 웹훅이 온다 */
+    private void cancelInConsole(Long paymentId, String impUid) {
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.CANCELLED, prorationAmount(paymentId), impUid);
+        gatewayWebhook(paymentId, impUid, "cancelled");
     }
 
     /** 선재검증을 통과한 웹훅이 상태에 반영되는 지점을 그대로 부른다 */

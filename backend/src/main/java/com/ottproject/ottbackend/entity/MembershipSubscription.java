@@ -270,18 +270,6 @@ public class MembershipSubscription { // 멤버쉽 구독
     // 이벤트에 예외를 던지면 PG 가 200 을 못 받아 재전송만 반복한다.
 
     /**
-     * 결제 실패 반영 — 연체 전환과 실패 시각을 함께 기록한다.
-     * - 재시도 카운트는 올리지 않는다. 던닝 진행은 배치가 판단한다(웹훅은 경고 표시만).
-     */
-    public void applyPaymentFailure(LocalDateTime failedAt) {
-        if (failedAt == null) {
-            throw new IllegalArgumentException("실패 시각은 필수입니다.");
-        }
-        this.status = MembershipSubscriptionStatus.PAST_DUE;
-        this.lastRetryAt = failedAt;
-    }
-
-    /**
      * 즉시 해지 반영 — 환불 웹훅/환불 처리/관리자 보정이 쓰는 경로.
      * - 상태와 해지 시각과 자동갱신 중단은 반드시 함께 바뀐다.
      * - cancelAtPeriodEnd 는 건드리지 않는다. 환불로 끊긴 구독은 잔여기간 혜택도 사라지므로

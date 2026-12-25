@@ -186,7 +186,7 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("탈퇴 즉시 해지 - PAST_DUE 구독도 CANCELED 로 바꿔 던닝 재시도를 멈춘다")
     void cancelImmediatelyForWithdrawalEndsPastDueSubscription() {
-        sub.applyPaymentFailure(LocalDateTime.now()); // 결제 실패 → PAST_DUE, 던닝 재시도 중
+        sub.markPastDue(); // 던닝 재시도 중
         given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
                 .willReturn(List.of(sub));
 
@@ -216,7 +216,7 @@ class MembershipCommandServiceTest {
         // 겹치는 ACTIVE 구독이 실제로 생긴다. ACTIVE 와 PAST_DUE 가 함께 남는 경우도 같다
         MembershipSubscription older = MembershipSubscription.createSubscription(
                 User.reference(1L), plan("BASIC", 9900L, 1), LocalDateTime.now().minusMonths(2), null);
-        older.applyPaymentFailure(LocalDateTime.now()); // 던닝 재시도 중인 PAST_DUE
+        older.markPastDue(); // 던닝 재시도 중
         given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
                 .willReturn(List.of(sub, older));
 
