@@ -20,10 +20,10 @@ import { useRouter } from "next/navigation"; // Next.js 라우터
 import ReviewList from "@/components/reviews/ReviewList"; // 리뷰 목록 컴포넌트
 import { getAnimeDetail, listAnime } from "@/lib/api/anime"; // 애니메이션 상세 정보 관련 API
 import AnimeCard from "@/components/home/AnimeCard"; // 애니메이션 카드 컴포넌트
-import { getAnimeWatchHistory } from "@/lib/api/user"; // 시청 기록 관련 API
 import { toggleFavorite, isFavorited } from "@/lib/api/favorites"; // 보고싶다 기능 관련 API
 import { deleteFromBinge } from "@/lib/api/user"; // 시청 기록 초기화 관련 API
 import { getBulkEpisodeProgress } from "@/lib/api/player"; // 에피소드별 시청 진행률(벌크)
+import type { EpisodeProgress } from "@/types/player";
 import { AnimeDetail, AnimeListItem, Episode } from "@/types/anime"; // 애니 도메인 타입(캐노니컬)
 import styles from "./AnimeDetailModal.module.css"; // 스타일 정의
 import AnimeFullInfoModal from "@/components/anime/AnimeFullInfoModal"; // 애니메이션 상세 정보 모달
@@ -83,16 +83,6 @@ function AnimeDetailModalBody({
   // TypeScript에서는 : AnmimeDetailModalProps로 타입 체크가 가능함
   // 상세 데이터는 캐노니컬 AnimeDetail 로 다룬다. 목록 아이템(anime prop)은 AnimeListItem 이며
   // AnimeDetail 의 필수 필드(aniId/title)를 모두 가지므로 초기값으로 그대로 넣을 수 있다.
-  type WatchHistory = {
-    // WatchHistory 타입을 정의의
-    episodeId: number; // episodeId는 number 타입이고 필수 필드 / 에피소드 고유 식별자
-    episodeNumber: number; // episodeNumber는 number 타입이고 필수 필드 / 에피소드 번호
-    positionSec: number; // positionSec는 number 타입이고 필수 필드 / 시청 위치 (초)
-    duration?: number; // duration는 number 타입이고 선택 필드 / 에피소드 러닝타임 (초)
-    completed: boolean; // completed는 boolean 타입이고 필수 필드 / 에피소드 시청 완료 여부 / 진행중인 에피소드는 false로 처리함
-    watchedAt?: string | number | Date; // watchedAt는 string 또는 number 또는 Date 타입이고 선택 필드 / 시청 일시
-  } | null; // | null의 의미는 유니온 타입. WatchHistory는 객체이거나 null일 수 있다는것
-  // 시청기록이 있으면 객체, 없으면 null
   const router = useRouter(); // useRouter() 함수를 호출해 반환된 router 객체를 재할당 불가 변수 roter에 저장함
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   // 리뷰는 탭을 처음 열 때 읽고, 그 뒤로는 다른 탭에 가도 유지한다
@@ -116,20 +106,11 @@ function AnimeDetailModalBody({
   // useState()에 반환값은 [props로 전달된 anime 객체, 상태 변경 함수] 형태로 반환될꺼고
   // 이 값은 첫 번째 요소 anime 객체는 detail에 두 번째 요소 상태 변경 함수는 setDetail에 구조 분해 할당됨
   // useState()는 [상태 값, 상태 변경 함수]를 반환함 이해하기 편하게
-  const [watchHistory, setWatchHistory] = useState<WatchHistory>(null);
-  // 에피소드별 진행률 맵 { episodeId: { positionSec, durationSec } } — 목록에 시청 표시용
-  const [episodeProgress, setEpisodeProgress] = useState<
-    Record<number, { positionSec: number; durationSec: number }>
-  >({});
-  // useState 함수의 반환값은 WatchHistory 타입의 객체 또는 null이 올꺼고 기본값은 null로 설정됨
-  // WatchHistory 타입의 객체 또는 null 이란건 타입 정의할때 | null을 사용해서 유니온 타입으로 정의했기 때문
-  // [null, 상태 변경 함수]로 리턴되고 첫 번 째 요소 null은 watchHistory에
-  // 두번째 요소 상태 변경 함수는 setWatchHistory에 구조 분해 할당됨
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  // useState(false)의 뜻은
-  // useState 함수의 반환값은 boolean 타입의 값이 올꺼고 기본값은 false로 설정됨
-  // [false, 상태 변경 함수]로 리턴되고 첫 번 째 요소 false은 isLoadingHistory에
-  // 두번째 요소 상태 변경 함수는 setIsLoadingHistory에 구조 분해 할당됨
+  // 회차별 진행률 { episodeId: 진행률 }. 회차 목록의 시청 표시와 이어보기 버튼이 함께 쓴다. null 은 아직 읽는 중
+  const [episodeProgress, setEpisodeProgress] = useState<Record<
+    number,
+    EpisodeProgress
+  > | null>(null);
   const [isFavoritedState, setIsFavoritedState] = useState<boolean>(false);
   // useState() 함수의 반환값은 boolean 타입일꺼고 기본값은 false로 설정됨
   // [false, 상태 변경 함수]로 리턴되고 첫 번 째 요소 false은 isFavoritedState에
@@ -245,8 +226,7 @@ function AnimeDetailModalBody({
       console.log("🗑️ 시청 기록 초기화 완료"); // '시청 기록 초기화 완료' 메시지를 콘솔로 출력함
 
       // 시청 기록 상태 초기화
-      setWatchHistory(null); // 시청기록을 null로 초기화
-      setEpisodeProgress({}); // 회차 목록의 진행률 막대도 지운다
+      setEpisodeProgress({}); // 이어보기 버튼과 회차 목록의 진행률 막대를 함께 지운다
       setShowDeleteConfirm(false); // 삭제 확인 모달 닫기
       setIsDropdownOpen(false); // 드롭다운 메뉴 닫기
       // 별도 컴포넌트로 따로 따로 관리하고있으면 자식 컴포넌트에서 API 호출해서 DB 값변경시 콜백함수로 부모에게 알려줘서 상태를 업데이트해야하지만
@@ -540,42 +520,7 @@ function AnimeDetailModalBody({
     }
   };
 
-  // 특정 애니메이션의 시청 기록 조회
-  useEffect(() => {
-    // 익명함수 정의해서 useEffect에게 넘기는 형식
-    if (!isOpen || !detail?.aniId) return;
-    // 만약 isOpen이 false이거나 detail.aniId가 없으면 함수 종료
-    console.log("🔍 시청 기록 조회 시작 - animeId:", detail.aniId);
-    setIsLoadingHistory(true);
-    // 시청기록 로딩 상태를 true로 설정
-    getAnimeWatchHistory(Number(detail.aniId))
-      // user.ts 파일에 getAnimeWatchHistory 함수에 detail.aniId를 넘겨서 호출함 이 함수는 비동기함수임
-      .then((history) => {
-        // .then()은 Promise가 성공적으로 끝난 다음 그 결과값을 가지고 추가 작업(콜백 함수)을 실행할 때 사용하는 함수임
-        // 비동기 함수는 항상 Promise를 리턴하고 .then() 함수 체인연결이 가능함
-        // 인자로 익며함수를 정의해서 보내는 형식
-        // history를 any타입으로 받을것임
-        // history에는 특정 애니의 여러 에피소드 시청기록이 배열로 들어오는 구조임
-        console.log("🔍 시청 기록 조회 결과:", history);
-        // 시청기록 상태를 업데이트하고 화면에 보여줌
-        setWatchHistory(history as WatchHistory);
-        // 가져온 특정 애니의 시청기록을 WatchHistory 타입으로 단언한뒤 watchHistory 상태에 할당함
-      })
-      .catch((error) => {
-        // .catch()는 Promise가 실패한 다음 그 에러를 가지고 추가 작업(콜백 함수)을 실행할 때 사용하는 함수임
-        console.error("시청 기록 조회 실패:", error);
-        setWatchHistory(null);
-        // 시청기록 상태를 null로 초기화
-      })
-      .finally(() => {
-        // .finally()는 Promise가 성공하든 실패하든 무조건 마지막에 실행됨
-        setIsLoadingHistory(false);
-        // 시청기록 로딩 상태를 false로 설정
-      });
-  }, [isOpen, detail?.aniId]);
-  // 의존성 배열로 isOpen과 detail?.aniId를 받고 렌더링 사이클마다 이 값들을 확인하고 변경시 usEffect에 콜백함수를 실행함
-
-  // 에피소드별 시청 진행률 벌크 조회 (목록에 "몇 화까지 봤는지" 표시)
+  // 에피소드별 시청 진행률 벌크 조회 (목록의 시청 표시와 이어보기 버튼)
   useEffect(() => {
     if (!isOpen) return;
     const ids = (detail?.episodes ?? [])
@@ -585,14 +530,10 @@ function AnimeDetailModalBody({
       setEpisodeProgress({});
       return;
     }
+    setEpisodeProgress(null);
     getBulkEpisodeProgress(ids)
       .then((res) =>
-        setEpisodeProgress(
-          (res as Record<
-            number,
-            { positionSec: number; durationSec: number }
-          >) ?? {},
-        ),
+        setEpisodeProgress((res as Record<number, EpisodeProgress>) ?? {}),
       )
       .catch(() => setEpisodeProgress({})); // 비로그인/오류는 표시 없음
   }, [isOpen, detail?.aniId, detail?.episodes?.length]);
@@ -690,6 +631,25 @@ function AnimeDetailModalBody({
   // React의 조건부 렌더링 구조, 부모 컴포넌트의 상태 변화, 최적화/빠른 삭제 등이 개입되면 else 본문이 실행되지않고 곧바로 언마운트가
   // 되는 상황이 발생할 수 있어서 안전장치로 return에 클린업함수를 작성해둬야함
   // 클린업 함수는 언마운트시 반드시 호출되는 함수기때문
+
+  // 이 작품에서 가장 최근에 본 회차. 이어보기·재생 버튼이 쓴다.
+  const watchHistory = (detail.episodes ?? [])
+    .flatMap((episode) => {
+      const progress = episodeProgress?.[episode.id];
+      if (!progress) return [];
+      const { positionSec, durationSec } = progress;
+      return {
+        episodeId: episode.id,
+        episodeNumber: episode.episodeNumber,
+        positionSec,
+        completed: durationSec > 0 && positionSec / durationSec >= 0.9,
+        watchedAt: new Date(progress.updatedAt ?? 0).getTime(),
+      };
+    })
+    .sort((a, b) => b.watchedAt - a.watchedAt)
+    .at(0);
+  const isLoadingHistory =
+    !!detail.episodes?.length && episodeProgress === null;
 
   // 디버깅: anime 객체 확인
   console.log("🔍 AnimeDetailModal - anime 객체:", detail);
@@ -1356,7 +1316,7 @@ function AnimeDetailModalBody({
               <div className={styles.episodesList}>
                 {episodes.length > 0 ? (
                   episodes.map((episode: Episode) => {
-                    const prog = episodeProgress[episode.id];
+                    const prog = episodeProgress?.[episode.id];
                     const pct =
                       prog && prog.durationSec > 0
                         ? Math.min(1, prog.positionSec / prog.durationSec)
