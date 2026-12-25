@@ -7,6 +7,7 @@ import com.ottproject.ottbackend.entity.PaymentMethod;
 import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PaymentStatus;
 import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
+import com.ottproject.ottbackend.repository.IdempotencyKeyRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
@@ -17,6 +18,7 @@ import jakarta.annotation.PostConstruct;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.RequiredArgsConstructor;
@@ -60,7 +62,8 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     private final MembershipSubscriptionRepository subscriptionRepository; // 구독 리포지토리
     private final PaymentMethodRepository paymentMethodRepository; // 결제수단 리포지토리
     private final PaymentRepository paymentRepository; // 결제 리포지토리
-    private final UserRepository userRepository; // 락 대기 상한 설정용
+    private final UserRepository userRepository; // 락 대기 상한 설정, 결제 확정 직렬화용 사용자 행 락
+    private final IdempotencyKeyRepository idempotencyKeyRepository; // 구독에 반영하지 않은 재청구의 환불 시도 기록
     private final PaymentGateway paymentGateway; // 결제 게이트웨이 추상화
     private final MembershipNotificationService notificationService; // 알림 메일 서비스
     private final MembershipSubscriptionQueryMapper membershipSubscriptionQueryMapper; // MyBatis 구독 조회 매퍼
@@ -266,6 +269,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                         outcome.paymentId());
                 return;
             }
+            lockPayer(payment);
         }
         MembershipSubscription sub =
                 subscriptionRepository.findByIdForUpdate(subscriptionId).orElse(null);
@@ -469,7 +473,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                 payment.markAsSucceeded(outcome.providerPaymentId(), outcome.paidAt());
                 payment.attachReceipt(outcome.receiptUrl());
                 paymentRepository.save(payment);
-                extendAfterSuccess(sub, now);
+                extendOrClaimRefund(sub, payment, now);
             }
             case DECLINED -> {
                 if (!sub.isAutoRenew()) {
@@ -500,6 +504,43 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     }
 
     /**
+     * 결제한 사용자의 행을 잠근다. 체크아웃 확정(MembershipCommandService.subscribe)도 같은 행을 잠그므로, 재청구와 새 결제가
+     * 동시에 확정돼도 뒤에 온 쪽은 앞선 결제가 반영된 구독을 본다. 락 순서(payments → users → subscriptions)에 맞춰
+     * 구독을 잠그기 전에 부른다.
+     */
+    private void lockPayer(Payment payment) {
+        userRepository.findByIdForUpdate(payment.getUser().getId());
+    }
+
+    /**
+     * 확정한 재청구를 구독에 반영한다. 결과를 모르는 사이 사용자가 직접 결제했으면 구독은 그대로 두고 전액 환불 시도를 결제 확정과
+     * 함께 커밋한다.
+     * - 환불 호출은 커밋 뒤에 한다. 웹훅과 대사는 PaymentCommandService 가 이어서 부르고, 배치가 확정한 결제는 환불 선점 대사가
+     *   이어받는다.
+     */
+    private void extendOrClaimRefund(MembershipSubscription sub, Payment payment, LocalDateTime now) {
+        if (isPaidByAnotherPayment(sub, payment, now)) {
+            idempotencyKeyRepository.save(PaymentCommandService.unappliedRefundClaim(payment.getId(), now));
+            log.warn("다른 결제로 이미 갱신된 재청구 - 전액 환불 예정, subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+            return;
+        }
+        extendAfterSuccess(sub, now);
+    }
+
+    /** 이 재청구가 나간 뒤 다른 결제가 이용 기간을 줬는가. 새 구독이 생겼거나, 같은 구독이 청구한 주기를 지나 갱신됐다. */
+    private boolean isPaidByAnotherPayment(MembershipSubscription billed, Payment payment, LocalDateTime now) {
+        MembershipSubscription latest = subscriptionRepository
+                .findTopByUser_IdOrderByStartAtDesc(payment.getUser().getId())
+                .orElse(billed);
+        boolean inUse = latest.getStatus() == MembershipSubscriptionStatus.ACTIVE
+                && (latest.getEndAt() == null || latest.getEndAt().isAfter(now));
+        if (!Objects.equals(latest.getId(), billed.getId())) {
+            return inUse || latest.isAutoBillable();
+        }
+        return inUse && !RebillMerchantUid.isForCycle(payment.getProviderSessionId(), latest.billingCycleAnchor());
+    }
+
+    /**
      * 청구 성공 후 구독 연장/복구 (정상 경로와 웹훅·대사 확정 경로 공통)
      */
     private void extendAfterSuccess(MembershipSubscription sub, LocalDateTime now) {
@@ -522,21 +563,23 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      *
      * 호출자는 payments 행을 잠근 채로 들어와야 한다. 구독 락(NOWAIT) 경합에서 지면 전체가 롤백되고 결제가 PENDING 으로
      * 남아 대사가 마무리한다.
+     *
+     * @return 이 호출이 결제를 성공으로 확정했으면 true
      */
     @Transactional
-    public void applyRebillWebhook(Payment payment, PaymentWebhookEventDto event, LocalDateTime occurredAt) {
+    public boolean applyRebillWebhook(Payment payment, PaymentWebhookEventDto event, LocalDateTime occurredAt) {
         if (event.status == PaymentStatus.SUCCEEDED) {
             if (payment.getStatus() == PaymentStatus.SUCCEEDED || payment.getStatus() == PaymentStatus.REFUNDED) {
-                return; // 배치나 대사가 먼저 확정했다
+                return false; // 배치나 대사가 먼저 확정했다
             }
             payment.applyGatewaySuccess(event.providerPaymentId, event.receiptUrl, occurredAt);
             paymentRepository.save(payment);
             extendBilledSubscription(payment, LocalDateTime.now());
             log.info("웹훅으로 재청구 확정 - paymentId: {}", payment.getId());
-            return;
+            return true;
         }
         if (payment.getStatus() != PaymentStatus.PENDING) {
-            return;
+            return false;
         }
         if (event.status == PaymentStatus.FAILED) {
             payment.markAsFailed(occurredAt);
@@ -544,16 +587,20 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             payment.applyGatewayCancellation(occurredAt);
         }
         paymentRepository.save(payment);
+        return false;
     }
 
-    /** 재청구 결제가 청구한 구독을 잠그고 연장한다. */
+    /** 재청구 결제가 청구한 구독을 잠그고 반영한다. */
     private void extendBilledSubscription(Payment payment, LocalDateTime now) {
         Long subscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
         if (subscriptionId == null) {
             log.error("재청구 확정 - merchant_uid 에서 구독 ID 추출 실패, 구독 연장 누락: {}", payment.getProviderSessionId());
             return;
         }
-        subscriptionRepository.findByIdForUpdate(subscriptionId).ifPresent(sub -> extendAfterSuccess(sub, now));
+        lockPayer(payment);
+        subscriptionRepository
+                .findByIdForUpdate(subscriptionId)
+                .ifPresent(sub -> extendOrClaimRefund(sub, payment, now));
     }
 
     /**
@@ -563,7 +610,8 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      *   그 경로는 membershipCommandService.subscribe() 로 "새 구독"을 만든다. 재청구 대상 구독은
      *   PAST_DUE 라 연장 조건에도 안 걸려서, 연장돼야 할 원래 구독은 그대로 던닝을 돌다 해지되고
      *   그 옆에 고아 구독이 하나 더 생긴다(차액 결제를 대사에서 제외하는 것과 정확히 같은 이유).
-     * - paid: 결제 확정 + 원래 구독 연장/복구. 정상 재청구 성공과 같은 결과로 수렴한다.
+     * - paid: 결제 확정 + 원래 구독 연장/복구. 정상 재청구 성공과 같은 결과로 수렴한다. 그사이 다른 결제로 갱신됐으면
+     *   연장하지 않고 환불 시도를 남긴다(extendOrClaimRefund).
      * - failed/cancelled: 결제만 닫는다. 던닝 진행 여부는 재시도/스윕 경로가 판단한다.
      * - ready 는 정상 미결(UNSETTLED), 금액 불일치와 판독 불가(UNKNOWN)는 판정 불가(INCONCLUSIVE)다.
      *

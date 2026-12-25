@@ -90,6 +90,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * - 결제사가 승인한 차액은 확정 요청이 오지 않아도 구독에 반영되거나 전액 환불된다.
  * - 구독을 바꾸는 경로는 동시에 커밋된 다른 경로의 변경을 덮어쓰지 않는다.
  * - 결제 1건을 환불하면 그 결제가 준 것(기간 또는 플랜)만 한 번 되돌린다.
+ * - 자동 청구와 직접 결제가 겹치면 하나만 구독에 반영되고 나머지는 전액 환불된다.
  * - 구독에 반영할 수 없는 차액(두 번 냈거나 구독이 끝난 뒤 낸 것)은 전액 환불되고, 그 환불은 구독을 바꾸지 않는다.
  *
  * 왜 서비스를 모두 실물로 두나
@@ -1930,6 +1931,217 @@ class SubscriptionSettlementTest {
         assertThat(subscriptionRows(userId)).isEqualTo(1);
         assertThat(planCode(userId)).isEqualTo(samePlan ? basic : premium);
         assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    // ===== 자동 청구와 직접 결제가 겹친 경우 =====
+
+    /** 나간 재청구가 승인으로 확인되는 경로 */
+    enum RebillApproval {
+        RESPONSE,
+        WEBHOOK,
+        RECONCILIATION
+    }
+
+    /** 재청구가 나가고 그 결과를 알기 전에 beforeApproval 이 일어난 뒤, path 로 승인이 확인된다. */
+    private void approveRebill(RebillApproval path, Long userId, Runnable beforeApproval) {
+        if (path == RebillApproval.RESPONSE) {
+            givenCharge(beforeApproval);
+            recurringBillingService.runRecurringBilling();
+            return;
+        }
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        beforeApproval.run();
+        approveUnknownRebill(path, userId);
+    }
+
+    private void approveUnknownRebill(RebillApproval path, Long userId) {
+        Long rebill = rebillPayment(userId);
+        if (path == RebillApproval.WEBHOOK) {
+            paidWebhook(rebill);
+        } else {
+            givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, BASIC_PRICE);
+            createdMinutesAgo(rebill, 6);
+            paymentReconciliationService.reconcilePendingPayments();
+        }
+    }
+
+    /** 앞에서 환불을 부르지 못한 시도가 있으면 대사가 마무리한다 */
+    private void settleRefundClaims() {
+        staleRefundClaims();
+        given(paymentGateway.findRefundStatus(any(), any())).willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+    }
+
+    /** 한 번만 내고 끝났다: 환불은 refunded 한 건뿐이고, 이용할 수 있는 구독 하나가 지금부터 한 달이다. */
+    private void assertPaidOnce(Long userId, Long refunded, Long kept, AtomicInteger refunds) {
+        assertThat(refunds).as("환불 호출 수").hasValue(1);
+        assertThat(paymentStatus(refunded)).as("늦게 확정된 결제").isEqualTo("REFUNDED");
+        assertThat(paymentStatus(kept)).as("먼저 확정된 결제").isEqualTo("SUCCEEDED");
+        assertThat(usableSubscriptions(userId)).as("이용할 수 있는 구독 수").isEqualTo(1);
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    private int usableSubscriptions(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM subscriptions WHERE user_id = ? AND status = 'ACTIVE' AND end_at > ?",
+                Integer.class,
+                userId,
+                LocalDateTime.now());
+    }
+
+    @ParameterizedTest
+    @EnumSource(RebillApproval.class)
+    @DisplayName("연체 재시도의 결과를 모르는 사이 해지하고 새로 결제했으면, 늦게 승인된 재시도는 옛 구독을 되살리지 않고 한 번만 전액 환불된다")
+    void rebillApprovedAfterResubscribe_isRefunded(RebillApproval path) {
+        Long userId = subscriber("resubscribed@example.com");
+        pastDue(userId);
+        jdbcTemplate.update(
+                "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMinutes(1),
+                userId);
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        AtomicReference<Long> checkout = new AtomicReference<>();
+
+        approveRebill(path, userId, () -> {
+            membershipCommandService.cancel(userId, null);
+            checkout.set(openCheckout(userId, basic));
+            confirmCheckout(ConfirmPath.CLIENT, userId, checkout.get());
+        });
+        settleRefundClaims();
+        webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED); // 다른 경로의 승인 통지가 또 온다
+        settleRefundClaims();
+
+        assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(jdbcTemplate.queryForList(
+                        "SELECT status FROM subscriptions WHERE user_id = ? ORDER BY id", String.class, userId))
+                .containsExactly("CANCELED", "ACTIVE");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "RESPONSE,true",
+        "RESPONSE,false",
+        "WEBHOOK,true",
+        "WEBHOOK,false",
+        "RECONCILIATION,true",
+        "RECONCILIATION,false"
+    })
+    @DisplayName("재청구의 결과를 모르는 사이 직접 결제해 같은 구독이 갱신됐으면, 늦게 승인된 재청구는 한 번만 전액 환불되고 구독은 그대로다")
+    void rebillApprovedAfterRepay_isRefunded(RebillApproval path, boolean samePlan) {
+        Long userId = expiredSubscriber("repaid@example.com");
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        AtomicReference<Long> checkout = new AtomicReference<>();
+
+        approveRebill(path, userId, () -> {
+            checkout.set(openCheckout(userId, samePlan ? basic : premium));
+            confirmCheckout(ConfirmPath.CLIENT, userId, checkout.get());
+        });
+        settleRefundClaims();
+        webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED);
+        settleRefundClaims();
+
+        assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(subscriptionRows(userId)).isEqualTo(1);
+        assertThat(planCode(userId)).isEqualTo(samePlan ? basic : premium);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfirmPath.class)
+    @DisplayName("결제창이 열린 사이 재청구가 승인됐으면, 그 결제창으로 낸 돈은 한 번만 전액 환불되고 구독은 그대로다")
+    void checkoutPaidAfterRebillApproved_isRefunded(ConfirmPath path) {
+        Long userId = expiredSubscriber("checkout-late@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long checkout = openCheckout(userId, basic);
+        approveUnknownRebill(RebillApproval.RECONCILIATION, userId);
+        assertRenewedExactlyOnce(userId);
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+
+        Throwable first = catchThrowable(() -> confirmCheckout(path, userId, checkout));
+        Throwable second = catchThrowable(() -> confirmCheckout(path, userId, checkout));
+
+        assertPaidOnce(userId, checkout, rebillPayment(userId), refunds);
+        assertThat(receipts()).isZero();
+        if (path == ConfirmPath.CLIENT) {
+            assertRefundConflict(first);
+            assertRefundConflict(second);
+        } else {
+            assertThat(first).isNull();
+            assertThat(second).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("지난달 재청구로 낸 기간이 끝난 뒤 연 결제창 두 개를 모두 결제하면 환불하지 않고 두 달이 된다")
+    void endedRebillPeriod_doesNotRefundCheckout() {
+        Long userId = expiredSubscriber("last-month@example.com");
+        recurringBillingService.runRecurringBilling();
+        jdbcTemplate.update(
+                "UPDATE payments SET paid_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMonths(1).minusDays(2),
+                userId);
+        expire(userId);
+        Long first = openCheckout(userId, basic);
+        Long second = openCheckout(userId, basic);
+
+        confirmCheckout(ConfirmPath.CLIENT, userId, first);
+        confirmCheckout(ConfirmPath.CLIENT, userId, second);
+
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(2), within(1, ChronoUnit.MINUTES));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("재청구 승인과 새 결제의 확정이 동시에 와도 하나만 구독에 반영되고 나머지는 한 번만 환불된다")
+    void concurrentRebillAndCheckoutConfirms_applyOnlyOne(boolean canceled) throws Exception {
+        Long userId = subscriber("rebill-race@example.com");
+        pastDue(userId);
+        billingDue(userId);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long rebill = rebillPayment(userId);
+        if (canceled) {
+            membershipCommandService.cancel(userId, null);
+        }
+        Long checkout = openCheckout(userId, basic);
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, BASIC_PRICE);
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<Throwable>> confirms = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM users WHERE id = ? FOR UPDATE", userId);
+                List<Future<Throwable>> started = new ArrayList<>();
+                for (Runnable confirm : List.<Runnable>of(
+                        () -> webhook(rebill, PaymentStatus.SUCCEEDED),
+                        () -> paymentCommandService.reconcilePending(rebill),
+                        () -> paymentCommandService.completePayment(userId, checkout, "imp_1"),
+                        () -> webhook(checkout, PaymentStatus.SUCCEEDED))) {
+                    started.add(pool.submit(() -> catchThrowable(confirm::run)));
+                }
+                awaitLockWaiters(4);
+                return started;
+            });
+            for (Future<Throwable> confirm : confirms) {
+                Throwable thrown = confirm.get(20, TimeUnit.SECONDS);
+                if (thrown != null) { // 새 결제가 환불되는 쪽이면 확정 요청만 안내를 받는다
+                    assertRefundConflict(thrown);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        settleRefundClaims();
+
+        boolean rebillApplied = paymentStatus(rebill).equals("SUCCEEDED");
+        assertPaidOnce(userId, rebillApplied ? checkout : rebill, rebillApplied ? rebill : checkout, refunds);
     }
 
     // ===== 결제사에 닿지 않은 재청구 =====

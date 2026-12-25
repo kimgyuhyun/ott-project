@@ -61,6 +61,18 @@ public final class RebillMerchantUid {
     }
 
     /**
+     * 그 주기를 청구한 merchant_uid 인지 판별
+     * - 청구가 나간 뒤 다른 결제로 구독이 갱신되면 앵커(endAt)가 옮겨져 false 가 된다.
+     */
+    public static boolean isForCycle(String merchantUid, LocalDateTime cycleAnchor) {
+        if (!isRebill(merchantUid) || cycleAnchor == null) {
+            return false;
+        }
+        String[] parts = merchantUid.split("_");
+        return parts.length == 5 && parts[2].equals(cycleAnchor.format(ANCHOR_FORMAT));
+    }
+
+    /**
      * merchant_uid 에서 구독 ID 추출
      * - 대사가 확정한 재청구 결제를 어느 구독에 반영할지 찾는 용도.
      *   payments 에는 구독 FK 가 없어서 uid 가 유일한 연결고리다.
