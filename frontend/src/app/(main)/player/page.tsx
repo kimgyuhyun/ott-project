@@ -76,6 +76,8 @@ function PlayerContent() {
   const [episodeInfo, setEpisodeInfo] = useState<Episode | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 숨겼거나 공개하지 않은 작품·회차. 멤버십이 있어도 볼 수 없다
+  const [unavailable, setUnavailable] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -422,6 +424,10 @@ function PlayerContent() {
   // 같은 화의 재발급은 이 연결 안에서만 처리한다. 이어보기 조회는 최초 한 번이다.
   useEffect(() => {
     if (!videoNode || !streamUrl || !episodeId) return;
+    // 회차마다 video 요소가 새로 생긴다. 주소를 넣으면 배속이 defaultPlaybackRate 로 돌아가므로 그 값도 함께 정한다.
+    videoNode.defaultPlaybackRate = playbackRate;
+    videoNode.playbackRate = playbackRate;
+    videoNode.volume = volume;
     if (!streamUrl.includes(".m3u8")) {
       videoNode.src = streamUrl;
       return;
@@ -458,6 +464,7 @@ function PlayerContent() {
     try {
       setIsLoading(true);
       setError(null);
+      setUnavailable(false);
       setStreamUrl("");
       const data = await getEpisodeStreamUrl(parseInt(episodeId), signal);
       if (signal.aborted) return;
@@ -499,6 +506,12 @@ function PlayerContent() {
       ) {
         setStreamUrl("");
         setError(null); // 에러 상태 초기화
+        return;
+      }
+
+      if (error instanceof PlayerApiError && error.status === 404) {
+        setStreamUrl("");
+        setUnavailable(true);
         return;
       }
 
@@ -699,6 +712,7 @@ function PlayerContent() {
     setPlaybackRate(rate);
     localStorage.setItem("player_playbackRate", rate.toString());
     if (videoRef.current) {
+      videoRef.current.defaultPlaybackRate = rate;
       videoRef.current.playbackRate = rate;
     }
   };
@@ -1241,6 +1255,21 @@ function PlayerContent() {
                         className={styles.authRequiredButton}
                       >
                         로그인하기
+                      </button>
+                    </>
+                  ) : unavailable ? (
+                    <>
+                      <h2 className={styles.authRequiredTitle}>
+                        볼 수 없는 작품입니다
+                      </h2>
+                      <p className={styles.authRequiredMessage}>
+                        지금은 제공하지 않는 작품이나 회차입니다.
+                      </p>
+                      <button
+                        onClick={() => router.push("/")}
+                        className={styles.authRequiredButton}
+                      >
+                        홈으로 가기
                       </button>
                     </>
                   ) : (

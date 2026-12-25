@@ -56,6 +56,7 @@ public class EpisodeController {
     @Operation(summary = "스트림 URL 발급", description = "에피소드의 서명된 스트림 URL을 발급합니다.")
     @ApiResponse(responseCode = "200", description = "발급 성공")
     @ApiResponse(responseCode = "403", description = "재생 권한 없음")
+    @ApiResponse(responseCode = "404", description = "볼 수 없는 회차(없음·비공개·숨긴 작품)")
     @GetMapping("/{id}/stream-url")
     public ResponseEntity<Map<String, String>> getStreamUrl(
             @Parameter(description = "에피소드 ID") @PathVariable Long id,
@@ -67,6 +68,9 @@ public class EpisodeController {
         }
 
         if (!playerService.canStream(userId, id)) {
+            if (playerService.isUnavailable(id)) {
+                return ResponseEntity.status(404).body(Map.of("error", "볼 수 없는 작품입니다."));
+            }
             return ResponseEntity.status(403).body(Map.of("error", "재생 권한이 없습니다."));
         }
 

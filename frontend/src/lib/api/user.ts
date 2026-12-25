@@ -14,7 +14,6 @@ import type {
   MyRating,
   MyReview,
   MyComment,
-  WatchHistoryPage,
 } from "@/types/mypage";
 
 // 사용자 프로필 정보 조회
@@ -41,35 +40,6 @@ export async function updateUserSettings(settings: Record<string, unknown>) {
     method: "PUT",
     body: JSON.stringify(settings),
   });
-}
-
-// 사용자 시청 기록 조회
-export async function getUserWatchHistory(
-  page: number = 0,
-  size: number = 20,
-): Promise<WatchHistoryPage> {
-  try {
-    // 캐시 방지를 위해 타임스탬프 추가
-    const timestamp = Date.now();
-    return await apiCall<WatchHistoryPage>(
-      `/api/episodes/mypage/watch-history?page=${page}&size=${size}&t=${timestamp}`,
-    );
-  } catch (error: unknown) {
-    // 401 에러인 경우 로그인하지 않은 상태로 간주하고 빈 결과 반환
-    if (getErrorStatus(error) === 401) {
-      console.log("🔍 시청 기록 조회 실패: 로그인 필요 (401)");
-      return {
-        content: [],
-        totalElements: 0,
-        totalPages: 0,
-        size,
-        number: page,
-        first: true,
-        last: true,
-      };
-    }
-    throw error;
-  }
 }
 
 // 사용자 최근 본(애니별 최신 1건)
@@ -100,100 +70,6 @@ export async function getUserRecentAnime(params?: {
       return { items: [] };
     }
     throw error;
-  }
-}
-
-// 특정 애니메이션의 시청 기록 조회
-export async function getAnimeWatchHistory(animeId: number) {
-  // Promise<number>를 명시하는게 더 편의성을 높이기 가능
-  try {
-    // 캐시 방지를 위해 타임스탬프 추가
-    const history = await getUserWatchHistory(0, 1000);
-    console.log("🔍 전체 시청 기록:", history);
-
-    const animeHistory =
-      history.content?.filter((item) => item.animeId === animeId) || [];
-    console.log("🔍 해당 애니메이션 시청 기록:", animeHistory);
-    console.log(
-      "🔍 시청 기록 상세:",
-      animeHistory.map((item) => ({
-        episodeId: item.episodeId,
-        episodeNumber: item.episodeNumber,
-        positionSec: item.positionSec,
-        completed: item.completed,
-        updatedAt: item.updatedAt,
-        watchedAt: item.watchedAt,
-        createdAt: item.createdAt,
-        durationSec: item.durationSec,
-        전체데이터: item,
-      })),
-    );
-
-    // 각 시청 기록의 상세 정보를 개별적으로 출력
-    animeHistory.forEach((item, index: number) => {
-      console.log(`🔍 시청 기록 ${index + 1}:`, {
-        episodeId: item.episodeId,
-        episodeNumber: item.episodeNumber,
-        positionSec: item.positionSec,
-        durationSec: item.durationSec,
-        updatedAt: item.updatedAt,
-        모든필드: Object.keys(item),
-        원본데이터: item,
-      });
-    });
-
-    if (animeHistory.length === 0) return null;
-
-    // 가장 최근에 본 에피소드 찾기 (마지막 시청 시간 기준)
-    const latestEpisode = animeHistory.sort(
-      (a, b) =>
-        new Date(b.updatedAt || b.watchedAt || b.createdAt || 0).getTime() -
-        new Date(a.updatedAt || a.watchedAt || a.createdAt || 0).getTime(),
-    )[0];
-
-    console.log("🔍 가장 최근 에피소드:", latestEpisode);
-
-    // episodeNumber를 여러 필드에서 찾기
-    const episodeNumber =
-      latestEpisode.episodeNumber ||
-      latestEpisode.episode?.episodeNumber ||
-      latestEpisode.episodeNumber ||
-      1;
-
-    console.log("🔍 에피소드 번호 찾기:", {
-      episodeNumber: latestEpisode.episodeNumber,
-      episode_episodeNumber: latestEpisode.episode?.episodeNumber,
-      최종결정: episodeNumber,
-    });
-
-    // 완료 상태 계산 (진행률이 90% 이상이면 완료로 간주)
-    const durationSec = latestEpisode.durationSec || 0;
-    const positionSec = latestEpisode.positionSec || 0;
-    const isCompleted =
-      durationSec > 0 && positionSec > 0 && positionSec / durationSec >= 0.9;
-
-    const result = {
-      episodeId: latestEpisode.episodeId,
-      episodeNumber: episodeNumber,
-      positionSec: positionSec,
-      duration: durationSec,
-      completed: isCompleted,
-      watchedAt:
-        latestEpisode.updatedAt ||
-        latestEpisode.watchedAt ||
-        latestEpisode.createdAt,
-    };
-
-    console.log("🔍 반환할 시청 기록:", result);
-    return result;
-  } catch (error: unknown) {
-    // 401 에러인 경우 로그인하지 않은 상태로 간주하고 null 반환
-    if (getErrorStatus(error) === 401) {
-      console.log("🔍 시청 기록 조회 실패: 로그인 필요 (401)");
-      return null;
-    }
-    console.error("애니메이션 시청 기록 조회 중 오류:", error);
-    return null;
   }
 }
 

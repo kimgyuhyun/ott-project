@@ -483,3 +483,48 @@ test("단축키는 지금 위치에서 10초를 옮기고 와이드 화면을 �
   await page.keyboard.press("w");
   await expect(container).toHaveAttribute("class", normal!);
 });
+
+test("고른 재생 속도를 다음 화와 새로고침 뒤에도 쓴다", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("player_playbackRate", "1.5"),
+  );
+  const { state, video } = await setup(page);
+  await expect(video).toHaveJSProperty("playbackRate", 1.5);
+
+  await page.evaluate(() =>
+    history.pushState(null, "", "/player?episodeId=5&animeId=1"),
+  );
+  await expect.poll(() => state.issues).toBe(2);
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState))
+    .toBeGreaterThanOrEqual(1);
+  await expect(video).toHaveJSProperty("playbackRate", 1.5);
+});
+
+for (const [status, title] of [
+  [404, "볼 수 없는 작품입니다"],
+  [403, "멤버십 가입이 필요합니다"],
+] as const) {
+  test(`최초 스트림 발급 ${status}은 "${title}"로 안내한다`, async ({
+    page,
+  }) => {
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/profile"))
+        return route.fulfill({ json: { id: 1, username: "viewer" } });
+      if (path.endsWith("/stream-url"))
+        return route.fulfill({
+          status,
+          json: { error: "재생할 수 없습니다." },
+        });
+      return route.fulfill({ json: { items: [] } });
+    });
+    await page.goto(player);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        name: /볼 수 없는 작품입니다|멤버십 가입이 필요합니다/,
+      }),
+    ).toHaveCount(1);
+  });
+}

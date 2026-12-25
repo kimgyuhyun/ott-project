@@ -154,6 +154,8 @@ export function attachHls(
             }
             if (error.status === 403)
               return fail("재생 권한이 없습니다. 멤버십을 확인해 주세요.");
+            if (error.status === 404)
+              return fail("지금은 볼 수 없는 작품입니다.");
             if (error.status === 409)
               return fail(concurrentStreamMessage(error));
             if (error.status < 500) return fail(failed);
