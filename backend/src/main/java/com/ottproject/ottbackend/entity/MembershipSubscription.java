@@ -5,6 +5,7 @@ import com.ottproject.ottbackend.enums.PlanChangeType;
 import jakarta.persistence.*;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import lombok.*;
 
 /**
@@ -71,6 +72,13 @@ public class MembershipSubscription { // 멤버쉽 구독
     @Column(name = "next_billing_at", nullable = true)
     private LocalDateTime nextBillingAt; // 다음 결제(갱신) 기준 시점
 
+    /**
+     * 결제 기준일(1~31). 종료일이 짧은 달의 말일로 당겨져도 다음 달에 되돌아올 날짜다. 이 칸을 모르는 버전이 만든 구독은
+     * null 이고, 그 버전이 갱신한 구독에는 옛 값이 남는다. 그래서 직접 읽지 않고 effectiveBillingDay 로 읽는다.
+     */
+    @Column(name = "billing_day")
+    private Integer billingDay;
+
     // ===== 정기결제 재시도(dunning) 정책 필드 =====
     @Column(name = "retry_count", nullable = false)
     private int retryCount; // 현재까지 재시도 횟수(소프트 디클라인 기준)
@@ -134,6 +142,7 @@ public class MembershipSubscription { // 멤버쉽 구독
         subscription.status = MembershipSubscriptionStatus.ACTIVE;
         subscription.startAt = startAt;
         subscription.endAt = endAt;
+        subscription.billingDay = startAt.getDayOfMonth();
         subscription.autoRenew = true; // 기본값
         subscription.cancelAtPeriodEnd = false; // 기본값
         subscription.retryCount = 0; // 기본값
@@ -191,17 +200,55 @@ public class MembershipSubscription { // 멤버쉽 구독
                 && !cancelAtPeriodEnd;
     }
 
+    /** 종료 시각이 지났지만 이용이 끊기지 않은 채 갱신 청구를 기다리는 중인가(RENEWAL_GRACE). */
+    public boolean isInRenewalGrace(LocalDateTime now) {
+        return status == MembershipSubscriptionStatus.ACTIVE
+                && autoRenew
+                && !cancelAtPeriodEnd
+                && endAt != null
+                && !endAt.isAfter(now)
+                && !endAt.isBefore(now.minus(RENEWAL_GRACE));
+    }
+
+    /**
+     * 종료 시각을 months 만큼 옮긴 시각(음수면 앞으로 당긴다). 날짜는 그 달의 말일과 결제 기준일 중 이른 날이고 시각은
+     * 그대로다. 기준일이 31일이면 1/31 → 2/28 → 3/31 → 4/30 이 된다. 무기한 구독에는 부를 수 없다.
+     */
+    public LocalDateTime endAtMovedBy(int months) {
+        YearMonth month = YearMonth.from(endAt).plusMonths(months);
+        return month.atDay(Math.min(effectiveBillingDay(), month.lengthOfMonth()))
+                .atTime(endAt.toLocalTime());
+    }
+
+    /**
+     * 저장된 기준일은 종료일이 그보다 앞으로 당겨졌을 때(28일 이후의 말일)만 뜻이 있다. 그 밖에는 종료일의 날짜가 기준일이다.
+     * 저장된 값이 없거나, 이 칸을 모르는 버전이 종료일만 옮긴 구독도 이 규칙으로 처리된다.
+     */
+    private int effectiveBillingDay() {
+        int endDay = endAt.getDayOfMonth();
+        return billingDay != null && endDay >= 28 ? Math.max(billingDay, endDay) : endDay;
+    }
+
+    /** 결제 반영 — 지금 종료 시각에 이어 붙인다. 결제 기준일은 유지한다. */
+    public void continuePeriod(int months, LocalDateTime chargedAt) {
+        LocalDateTime newEndAt = endAtMovedBy(months);
+        this.billingDay = effectiveBillingDay();
+        renewUntil(newEndAt, chargedAt);
+    }
+
+    /** 결제 반영 — 이용이 끊겼던 구독의 기간을 결제한 시각부터 새로 센다. 결제 기준일도 그날로 바뀐다. */
+    public void restartPeriod(int months, LocalDateTime chargedAt) {
+        this.billingDay = chargedAt.getDayOfMonth();
+        renewUntil(chargedAt.plusMonths(months), chargedAt);
+    }
+
     /**
      * 청구 성공 반영 — 기간 연장과 던닝 상태 초기화를 한 번에 한다.
      * - endAt/nextBillingAt/status/retryCount/lastRetryAt/lastError* 는 전부 이 전이에 묶여 있다.
      *   특히 status 를 ACTIVE 로 되돌리면서 retryCount 를 리셋하지 않으면, 다음 실패 때
      *   남아 있던 카운트 때문에 재시도 기회 없이 곧바로 해지된다.
-     * - 연장 후 종료일 계산은 플랜의 periodMonths 와 현재 시각이 함께 필요해 호출자가 넘긴다.
      */
-    public void renewUntil(LocalDateTime newEndAt, LocalDateTime chargedAt) {
-        if (newEndAt == null) {
-            throw new IllegalArgumentException("연장 종료 시각은 필수입니다.");
-        }
+    private void renewUntil(LocalDateTime newEndAt, LocalDateTime chargedAt) {
         this.endAt = newEndAt;
         this.nextBillingAt = newEndAt;
         this.status = MembershipSubscriptionStatus.ACTIVE;

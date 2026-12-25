@@ -2095,6 +2095,26 @@ class SubscriptionSettlementTest {
         assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(2), within(1, ChronoUnit.MINUTES));
     }
 
+    @Test
+    @DisplayName("지난달 청구가 유예 중에 늦게 승인됐어도, 그 기간이 끝난 직후 연 결제창 두 개를 모두 결제하면 환불하지 않고 두 달이 된다")
+    void endedLateRebillPeriod_doesNotRefundCheckout() {
+        Long userId = expiredSubscriber("late-last-month@example.com");
+        recurringBillingService.runRecurringBilling();
+        endedMinutesAgo(userId, 5);
+        jdbcTemplate.update(
+                "UPDATE payments SET paid_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMonths(1).plusMinutes(15), // 앞선 종료 시각에서 20분 뒤
+                userId);
+        Long first = openCheckout(userId, basic);
+        Long second = openCheckout(userId, basic);
+
+        confirmCheckout(ConfirmPath.CLIENT, userId, first);
+        confirmCheckout(ConfirmPath.CLIENT, userId, second);
+
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(2), within(1, ChronoUnit.MINUTES));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     @DisplayName("재청구 승인과 새 결제의 확정이 동시에 와도 하나만 구독에 반영되고 나머지는 한 번만 환불된다")
@@ -2152,6 +2172,7 @@ class SubscriptionSettlementTest {
     void outageAtRenewal_recoversOnNextSweep(int outageMinutes) {
         Long userId = subscriber("outage-renewal@example.com");
         endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
         givenChargeTimesOut();
         recurringBillingService.runRecurringBilling();
         assertThat(membershipEligibilityService.isMember(userId))
@@ -2165,7 +2186,7 @@ class SubscriptionSettlementTest {
         recurringBillingService.runRecurringBilling();
 
         assertThat(charges.get()).as("장애 때 한 번, 복구 뒤 한 번").isEqualTo(2);
-        assertRenewedExactlyOnce(userId);
+        assertRenewedExactlyOnce(userId, ended);
         assertThat(subscription(userId).get("retry_count")).isEqualTo(0);
     }
 
@@ -2216,13 +2237,14 @@ class SubscriptionSettlementTest {
         Long proration = prorationCheckout(userId);
         completeProration(userId, proration, "imp_1");
         endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
 
         refundByUser(userId, proration);
         assertThat(planCode(userId)).isEqualTo(basic);
 
         recurringBillingService.runRecurringBilling();
         assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
-        assertRenewedExactlyOnce(userId);
+        assertRenewedExactlyOnce(userId, ended);
     }
 
     @Test
@@ -2817,12 +2839,23 @@ class SubscriptionSettlementTest {
                 "SELECT max(end_at) FROM subscriptions WHERE user_id = ?", LocalDateTime.class, userId);
     }
 
+    /** 유예가 지났거나 연체·해지로 이용이 끊긴 뒤의 갱신: 지금부터 센다 */
     private void assertRenewedExactlyOnce(Long userId) {
-        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
-        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
-        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertRebillApplied(userId);
         assertThat(endAt(userId))
                 .as("지금부터 1개월")
                 .isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    /** 유예 중의 갱신: 앞선 종료 시각에 이어진다 */
+    private void assertRenewedExactlyOnce(Long userId, LocalDateTime ended) {
+        assertRebillApplied(userId);
+        assertThat(endAt(userId)).as("앞선 종료 시각부터 1개월").isEqualTo(ended.plusMonths(1));
+    }
+
+    private void assertRebillApplied(Long userId) {
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
+        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
     }
 }

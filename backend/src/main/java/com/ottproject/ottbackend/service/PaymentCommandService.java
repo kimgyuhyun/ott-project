@@ -998,7 +998,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     private void deductRefundedPeriod(Payment payment, MembershipSubscription sub, LocalDateTime now) {
         LocalDateTime remainingEnd = sub.getEndAt() == null
                 ? null
-                : sub.getEndAt().minusMonths(payment.getMembershipPlan().getPeriodMonths());
+                : sub.endAtMovedBy(-payment.getMembershipPlan().getPeriodMonths());
         if (remainingEnd != null && remainingEnd.isAfter(now)) {
             sub.shortenTo(remainingEnd);
             log.info("환불로 구독 기간 차감 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
@@ -1341,6 +1341,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     /**
      * 결제창을 연 뒤에 자동 청구가 승인돼, 이 결제가 사려던 기간을 이미 냈는가.
      * - 이용 중에는 결제창을 열 수 없다. 자동 청구로 낸 기간 안에 만든 결제라면, 만들 때는 그 청구의 결과를 몰랐던 것이다.
+     * - 유예 중에 승인된 재청구의 기간은 결제 시각이 아니라 그 전 종료 시각에 이어진다. 결제 시각부터 세면 기간이 끝난 뒤 연
+     *   결제창까지 이미 낸 것으로 보므로 유예 시간만큼 뺀다. 그만큼 일찍 끊어도, 이용 중에는 결제창을 열 수 없어 놓치지 않는다.
      * - 사용자 행을 먼저 잠근다. 재청구 확정(RecurringBillingService)도 같은 행을 잠가, 둘이 동시에 확정돼도 하나만 반영된다.
      */
     private boolean isAlreadyPaidByRebill(Payment payment) {
@@ -1355,6 +1357,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 .filter(paid -> RebillMerchantUid.isRebill(paid.getProviderSessionId()))
                 .filter(paid -> paid.getPaidAt()
                         .plusMonths(paid.getMembershipPlan().getPeriodMonths())
+                        .minus(MembershipSubscription.RENEWAL_GRACE)
                         .isAfter(payment.getCreatedAt()))
                 .anyMatch(paid -> !isUnapplied(paid.getId()));
     }

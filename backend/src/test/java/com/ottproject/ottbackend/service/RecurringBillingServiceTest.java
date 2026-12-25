@@ -213,7 +213,7 @@ class RecurringBillingServiceTest {
     @Test
     @DisplayName("이미 복구된(ACTIVE) 구독은 재청구하지 않는다")
     void recoveredSubscriptionIsSkipped() {
-        sub.renewUntil(sub.getEndAt(), LocalDateTime.now()); // 다른 경로가 이미 복구시킴 → ACTIVE
+        sub.restartPeriod(1, LocalDateTime.now()); // 다른 경로가 이미 복구시킴 → ACTIVE
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
 
         service.retryBilling(SUB_ID, 1);

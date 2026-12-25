@@ -542,12 +542,20 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
 
     /**
      * 청구 성공 후 구독 연장/복구 (정상 경로와 웹훅·대사 확정 경로 공통)
+     * - 이용이 끊기지 않았으면 종료 시각에 이어 붙인다. 자동 청구는 종료 시각이 지난 뒤에 나가므로, 유예 중인 구독을 승인된
+     *   시각부터 세면 결제일이 매달 조금씩 밀리다가 자정과 말일을 넘는다.
+     * - 연체로 이용이 끊겼거나 유예가 지났으면 못 쓴 기간을 빼지 않도록 지금부터 센다.
      */
     private void extendAfterSuccess(MembershipSubscription sub, LocalDateTime now) {
         boolean renewalDisabled = !sub.isAutoRenew();
-        LocalDateTime start = sub.getEndAt() != null && sub.getEndAt().isAfter(now) ? sub.getEndAt() : now; // 연장 시작점 계산
-        LocalDateTime newEnd = start.plusMonths(sub.getMembershipPlan().getPeriodMonths()); // 새 종료 시각 계산
-        sub.renewUntil(newEnd, now); // 기간/청구일 갱신 + 상태 복구 + 던닝 기록 초기화
+        int months = sub.getMembershipPlan().getPeriodMonths();
+        boolean hasTimeLeft = sub.getEndAt() != null && sub.getEndAt().isAfter(now);
+        // 기간/청구일 갱신 + 상태 복구 + 던닝 기록 초기화
+        if (hasTimeLeft || sub.isInRenewalGrace(now)) {
+            sub.continuePeriod(months, now);
+        } else {
+            sub.restartPeriod(months, now);
+        }
         if (renewalDisabled) {
             sub.scheduleCancellationAtPeriodEnd();
         }
