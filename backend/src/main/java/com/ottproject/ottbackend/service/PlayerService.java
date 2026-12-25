@@ -150,6 +150,11 @@ public class PlayerService {
         return playbackAuthService.canStream(userId, episodeId);
     }
 
+    /** 멤버십과 관계없이 아무도 재생할 수 없는 회차인지(없음·비공개·숨긴 작품) */
+    public boolean isUnavailable(Long episodeId) {
+        return playbackAuthService.isUnavailable(episodeId);
+    }
+
     // === 진행률 관련 기능 ===
 
     /**

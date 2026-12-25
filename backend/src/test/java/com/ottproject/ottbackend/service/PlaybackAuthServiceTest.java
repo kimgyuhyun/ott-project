@@ -93,6 +93,24 @@ class PlaybackAuthServiceTest {
         given(animes.findByIdWithoutLock(7L)).willReturn(Optional.of(hidden));
 
         assertThat(playback.canStream(1L, 1L)).isFalse();
+        assertThat(playback.isUnavailable(1L)).isTrue();
+    }
+
+    @Test
+    void 없거나_비공개인_회차는_볼_수_없는_회차이고_멤버십이_필요한_회차는_아니다() {
+        given(episodes.findEpisodeById(4L))
+                .willReturn(EpisodeDto.builder().episodeNumber(4).build());
+        given(episodes.findEpisodeById(5L))
+                .willReturn(
+                        EpisodeDto.builder().episodeNumber(5).isActive(false).build());
+        given(episodes.findEpisodeById(6L))
+                .willReturn(
+                        EpisodeDto.builder().episodeNumber(6).isReleased(false).build());
+
+        assertThat(playback.isUnavailable(4L)).isFalse();
+        assertThat(playback.isUnavailable(5L)).isTrue();
+        assertThat(playback.isUnavailable(6L)).isTrue();
+        assertThat(playback.isUnavailable(7L)).isTrue();
     }
 
     @Test

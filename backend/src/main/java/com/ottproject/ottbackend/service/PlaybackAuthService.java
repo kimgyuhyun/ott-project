@@ -1,5 +1,6 @@
 package com.ottproject.ottbackend.service;
 
+import com.ottproject.ottbackend.dto.EpisodeDto;
 import com.ottproject.ottbackend.mybatis.EpisodeMapper;
 import com.ottproject.ottbackend.repository.UserRepository;
 import com.ottproject.ottbackend.util.HlsSignedUrlUtil;
@@ -48,24 +49,7 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
         if (userId == null) return false; // 미로그인 차단
 
         var episode = episodeMapper.findEpisodeById(episodeId); // MyBatis로 에피소드 조회
-        if (episode == null
-                || Boolean.FALSE.equals(episode.getIsActive())
-                || Boolean.FALSE.equals(episode.getIsReleased())) {
-            log.warn(
-                    "에피소드 접근 차단 - episodeId: {}, isActive: {}, isReleased: {}",
-                    episodeId,
-                    episode != null ? episode.getIsActive() : null,
-                    episode != null ? episode.getIsReleased() : null);
-            return false; // 비활성/미공개 차단
-        }
-        boolean animeHidden = animeListRepository
-                .findByIdWithoutLock(episode.getAnimeId())
-                .map(anime -> Boolean.FALSE.equals(anime.getIsActive()))
-                .orElse(false);
-        if (animeHidden) {
-            log.warn("숨긴 작품의 에피소드 접근 차단 - episodeId: {}, animeId: {}", episodeId, episode.getAnimeId());
-            return false;
-        }
+        if (isUnavailable(episodeId, episode)) return false;
 
         Integer epNo = episode.getEpisodeNumber(); // 화수
         if (epNo != null && epNo <= 3) {
@@ -78,6 +62,36 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
         log.debug("멤버십 에피소드 접근 확인 - episodeId: {}, episodeNumber: {}, isMember: {}", episodeId, epNo, isMember);
 
         return isMember; // 4화 이상은 멤버십 필요
+    }
+
+    /**
+     * 멤버십과 관계없이 아무도 재생할 수 없는 회차인지 판단(없거나, 비활성·미공개이거나, 작품이 숨겨짐)
+     * - 재생이 거절됐을 때 멤버십 안내와 구분하는 데 쓴다.
+     */
+    @Transactional(readOnly = true)
+    public boolean isUnavailable(Long episodeId) {
+        return isUnavailable(episodeId, episodeMapper.findEpisodeById(episodeId));
+    }
+
+    private boolean isUnavailable(Long episodeId, EpisodeDto episode) {
+        if (episode == null
+                || Boolean.FALSE.equals(episode.getIsActive())
+                || Boolean.FALSE.equals(episode.getIsReleased())) {
+            log.warn(
+                    "에피소드 접근 차단 - episodeId: {}, isActive: {}, isReleased: {}",
+                    episodeId,
+                    episode != null ? episode.getIsActive() : null,
+                    episode != null ? episode.getIsReleased() : null);
+            return true; // 비활성/미공개 차단
+        }
+        boolean animeHidden = animeListRepository
+                .findByIdWithoutLock(episode.getAnimeId())
+                .map(anime -> Boolean.FALSE.equals(anime.getIsActive()))
+                .orElse(false);
+        if (animeHidden) {
+            log.warn("숨긴 작품의 에피소드 접근 차단 - episodeId: {}, animeId: {}", episodeId, episode.getAnimeId());
+        }
+        return animeHidden;
     }
 
     /**
