@@ -134,7 +134,7 @@ public class VerificationEmailService {
      * - User.createLocalUser 가 이메일을 trim + toLowerCase 해서 저장하므로 계정의 신원은 소문자 이메일이다.
      *   티켓도 같은 신원으로 키를 잡아야 발송/검증/가입이 같은 대상을 가리킨다.
      */
-    private String normalize(String email) {
+    public static String normalize(String email) {
         return email == null ? "" : email.trim().toLowerCase();
     }
 

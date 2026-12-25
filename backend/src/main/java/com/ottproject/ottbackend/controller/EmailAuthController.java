@@ -81,13 +81,25 @@ public class EmailAuthController {
     private final SecurityContextRepository securityContextRepository =
             new HttpSessionSecurityContextRepository(); // 로그인 성공 시 SecurityContext 를 세션에 저장
 
+    /** 이 세션에서 인증코드를 확인한 이메일(정규화한 값)을 담는 세션 속성 */
+    private static final String VERIFIED_EMAIL_ATTRIBUTE = "verifiedEmail";
+
     @Operation(summary = "회원가입", description = "이메일/비밀번호/프로필 정보로 신규 계정을 생성합니다.")
     @ApiResponse(
             responseCode = "200",
             description = "성공",
             content = @Content(schema = @Schema(implementation = UserResponseDto.class))) // Swagger 문서에 표시할 내용들
     @PostMapping("/register") // POST 요청을 처리하는 엔드포인트 /api/auth/register
-    public ResponseEntity<UserResponseDto> register(@Valid @RequestBody AuthRegisterRequestDto requestDto) {
+    public ResponseEntity<UserResponseDto> register(
+            @Valid @RequestBody AuthRegisterRequestDto requestDto, HttpServletRequest request) {
+        // 인증코드를 확인한 브라우저만 그 이메일로 가입한다. 인증 완료 티켓은 이메일로만 저장돼
+        // 누가 인증했는지 구분하지 못한다.
+        HttpSession session = request.getSession(false);
+        if (session == null
+                || !VerificationEmailService.normalize(requestDto.getEmail())
+                        .equals(session.getAttribute(VERIFIED_EMAIL_ATTRIBUTE))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다.");
+        }
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // userResponseDto를 타입 매게변수로 넘기면 register 메서드는 ResponseEntity<UserResponseDto) 타입만 반환가능
         // @Valid는 입력 데이터 유효성 검증 에너테이션임 스프링이 검증을 수행해줌
@@ -95,6 +107,7 @@ public class EmailAuthController {
         // 파라미터에 넣어주는 표시임
         // requestDto 파라미터에 위에 설명한 2개의 에너테이션을 부여하고 AuthRegisterRequestDto 타입을 지정해줌
         UserResponseDto responseDto = emailAuthService.register(requestDto);
+        session.removeAttribute(VERIFIED_EMAIL_ATTRIBUTE); // 인증 하나로 한 번만 가입한다
         // emailService에 register 메서드를 호출해서 요청 본문의 JSON을 AuthRegisterReuqest 객체로 변환한걸 인자로 태워보냄
         // 그러면 서비스에서 db까지 접근해서 회원가입 처리 후 UserResponseDto를 반환하고 그 값은 responseDto에 저장됨
         return ResponseEntity.ok(responseDto); // UserResponseDto 객체를 응답 본문에 담아서 보냄
@@ -377,7 +390,8 @@ public class EmailAuthController {
     @PostMapping("/verify-code") // POST 요청을 처리하는 엔드포인트 /api/auth/verify-code
     public ResponseEntity<String> verifyCode(
             @Parameter(description = "이메일") @RequestParam String email,
-            @Parameter(description = "인증코드") @RequestParam String code) {
+            @Parameter(description = "인증코드") @RequestParam String code,
+            HttpServletRequest request) {
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 verifyCode 메서드는 ResponseEntity<String) 타입만 반환가능
         // @Parameter는 Swaager 설명용임
@@ -390,6 +404,11 @@ public class EmailAuthController {
         // verifyCode 메서드는 email을 키로 사용해 해당 사용자의 인증 코드를 찾아 비교하고 true /false를 반환함
         // 그 값을 isVerified 변수에 할당함 아까 JVM 힙 메모리 영역에 저장해놨던던 코드를 찾아서 반환하는거임
         if (isVerified) { // 만약 isVerifield가 true면 실행행
+            HttpSession session = request.getSession();
+            request.changeSessionId(); // 인증 전에 알려진 세션 번호로는 가입할 수 없게 한다
+            session.setAttribute(VERIFIED_EMAIL_ATTRIBUTE, VerificationEmailService.normalize(email));
+            // 로그인한 세션이면 바뀐 번호를 세션 목록에 다시 넣는다. 빠지면 다른 기기에서 끊을 수 없다
+            userSessionRegistry.register(securityUtil.getCurrentUserIdOrNull(session), session.getId());
             return ResponseEntity.ok("이메일 인증이 완료되었습니다.");
         } else { // 만약 isVerifield가 false면 실행행
             return ResponseEntity.badRequest().body("인증 코드가 올바르지 않습니다.");

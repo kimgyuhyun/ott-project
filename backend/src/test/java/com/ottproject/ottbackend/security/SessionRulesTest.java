@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -76,6 +78,7 @@ import org.testcontainers.utility.DockerImageName;
  * - 로그인하고 24시간이 지난 세션은 요청이 계속 와도 끝난다. 이메일 로그인과 소셜 로그인이 같다.
  * - 그래서 사용자별 세션 목록(로그인 때만 24시간으로 갱신)이 세션보다 먼저 사라지지 않고,
  *   비밀번호 변경과 "모든 기기에서 로그아웃"이 그 사용자의 세션을 빠짐없이 끊는다.
+ * - 회원가입은 그 이메일의 인증코드를 확인한 브라우저(세션)에서만 된다.
  *
  * 세션 만료와 목록은 필터·Spring Session·Redis 의 만료가 맞물려 정해지므로 목으로는 확인되지 않는다.
  * 요청 사이의 상태는 Redis 와 쿠키에만 있어, 앱 인스턴스가 둘일 때와 조건이 같다.
@@ -282,7 +285,75 @@ class SessionRulesTest {
         assertThat(isLoggedIn(current)).as("지금 기기").isTrue();
     }
 
+    // ===== 이메일 인증을 마친 브라우저 =====
+
+    @Test
+    @DisplayName("이메일을 인증한 브라우저는 그 이메일로 한 번 가입할 수 있다")
+    void verifiedBrowserRegistersOnce() throws Exception {
+        Cookie browser = verifyEmail("New@example.com", null);
+
+        assertThat(status(register("new@example.com").cookie(browser)))
+                .as("대소문자만 다른 같은 이메일")
+                .isEqualTo(200);
+        assertThat(status(register("new@example.com").cookie(browser)))
+                .as("같은 인증으로 다시 가입")
+                .isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("다른 브라우저에서 인증한 이메일로는 가입할 수 없다")
+    void otherBrowserCannotUseVerification() throws Exception {
+        verifyEmail("new@example.com", null);
+        Cookie other = verifyEmail("other@example.com", null);
+
+        assertThat(status(register("new@example.com"))).as("세션 없는 요청").isEqualTo(400);
+        assertThat(status(register("new@example.com").cookie(other)))
+                .as("다른 이메일을 인증한 브라우저")
+                .isEqualTo(400);
+        verify(emailAuthService, never()).register(any());
+    }
+
+    @Test
+    @DisplayName("인증을 마치면 세션 번호가 바뀌어 그 전의 번호로는 가입할 수 없다")
+    void sessionIdChangesOnVerification() throws Exception {
+        Cookie before = verifyEmail("first@example.com", null);
+        Cookie after = verifyEmail("new@example.com", before);
+
+        assertThat(status(register("new@example.com").cookie(before))).isEqualTo(400);
+        assertThat(status(register("new@example.com").cookie(after))).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("로그인한 채 이메일을 인증해 세션 번호가 바뀌어도 모든 기기에서 로그아웃하면 끊긴다")
+    void sessionRenewedByVerificationIsStillRevocable() throws Exception {
+        Cookie phone = verifyEmail("new@example.com", loginByEmail());
+        assertThat(isLoggedIn(phone)).isTrue();
+        Cookie current = loginByEmail();
+
+        assertThat(status(post("/api/auth/logout-all").cookie(current))).isEqualTo(200);
+
+        assertThat(isLoggedIn(phone)).isFalse();
+    }
+
     // ===== 도우미 =====
+
+    private Cookie verifyEmail(String email, Cookie session) throws Exception {
+        given(verificationEmailService.verifyCode(email, "123456")).willReturn(true);
+        MockHttpServletRequestBuilder request =
+                post("/api/auth/verify-code").param("email", email).param("code", "123456");
+        if (session != null) {
+            request.cookie(session);
+        }
+        MockHttpServletResponse response = mvc.perform(request).andReturn().getResponse();
+        assertThat(response.getStatus()).isEqualTo(200);
+        return sessionCookie(response);
+    }
+
+    private static MockHttpServletRequestBuilder register(String email) {
+        return post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"" + email + "\",\"password\":\"password\",\"name\":\"회원\"}");
+    }
 
     private Cookie loginByEmail() throws Exception {
         MockHttpServletResponse response = mvc.perform(post("/api/auth/login")

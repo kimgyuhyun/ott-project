@@ -2,6 +2,7 @@ package com.ottproject.ottbackend.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -183,6 +184,21 @@ class UserSessionRegistryTest {
 
             assertThatCode(() -> registry.revokeOthersKeepingCurrent(USER_ID, "current"))
                     .doesNotThrowAnyException();
+        }
+    }
+
+    @Nested
+    @DisplayName("revokeOthersOrThrow")
+    class RevokeOthersOrThrow {
+
+        @Test
+        @DisplayName("Redis 가 실패하면 예외를 던진다 — 끊지 못한 기기가 있는데 끊었다고 답하면 안 된다")
+        void propagatesRedisFailure() {
+            given(redisTemplate.opsForSet()).willReturn(setOps);
+            willThrow(new RuntimeException("redis down")).given(setOps).members(eq(KEY));
+
+            assertThatThrownBy(() -> registry.revokeOthersOrThrow(USER_ID, "current"))
+                    .hasMessage("redis down");
         }
     }
 
