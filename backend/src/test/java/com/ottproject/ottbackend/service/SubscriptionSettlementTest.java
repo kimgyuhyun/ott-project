@@ -1179,7 +1179,7 @@ class SubscriptionSettlementTest {
     @EnumSource(
             value = PaymentStatus.class,
             names = {"FAILED", "CANCELED", "REFUNDED"})
-    @DisplayName("실패·취소됐거나 사용자가 환불한 차액 결제의 확정 요청은 400 이다")
+    @DisplayName("승인되지 않은 채 실패·취소됐거나 사용자가 환불한 차액 결제의 확정 요청은 400 이다")
     void confirmOfClosedPayment_isRejected(PaymentStatus closedAs) {
         Long userId = subscriber("closed@example.com");
         Long paymentId = prorationCheckout(userId);
@@ -1192,10 +1192,115 @@ class SubscriptionSettlementTest {
             jdbcTemplate.update("UPDATE payments SET status = ? WHERE id = ?", closedAs.name(), paymentId);
         }
         Map<String, Object> before = subscription(userId);
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(false); // 결제사에도 승인으로 남아 있지 않다
 
-        assertThat(confirmStatus(userId, paymentId)).isEqualTo(400);
+        Throwable thrown =
+                catchThrowable(() -> prorationPaymentService.completeProrationPayment(userId, paymentId, "imp_1"));
 
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) thrown).getStatusCode().value()).isEqualTo(400);
+        assertThat(paymentStatus(paymentId)).isEqualTo(closedAs.name());
         assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 닫힌 뒤에 승인된 차액 결제 =====
+
+    @ParameterizedTest
+    @CsvSource({"FAILED, true", "CANCELED, true", "FAILED, false", "CANCELED, false"})
+    @DisplayName("실패·취소로 닫힌 차액이 뒤늦게 승인되면 확정 요청이든 paid 웹훅이든 플랜은 그대로 두고 한 번만 전액 환불한다")
+    void lateApprovalOfClosedProration_isRefunded(PaymentStatus closedAs, boolean byClient) {
+        Long userId = subscriber("late-approval@example.com");
+        Long paymentId = prorationCheckout(userId);
+        webhook(paymentId, closedAs);
+        Map<String, Object> before = subscription(userId);
+        List<String> claimAtRefundCall = new ArrayList<>();
+        givenRefund(() -> claimAtRefundCall.add(refundClaimStatus(paymentId)));
+
+        for (int i = 0; i < 2; i++) { // 두 번째는 재요청 또는 재전송이다
+            if (byClient) {
+                assertRefundNotice(completeProration(userId, paymentId, "imp_1"), paymentId);
+            } else {
+                paidWebhook(paymentId);
+            }
+        }
+
+        assertThat(claimAtRefundCall).as("환불 호출 시점에 커밋돼 있는 시도 기록").containsExactly("CLAIMED");
+        verify(paymentGateway).issueRefund("imp_1", prorationAmount(paymentId));
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(receipts()).isZero();
+        verify(paymentGateway, never()).hasBillingKey(any());
+    }
+
+    @Test
+    @DisplayName("닫힌 차액의 확정 요청과 paid 웹훅이 동시에 와도 환불은 한 번뿐이다")
+    void concurrentLateApprovals_refundOnce() throws Exception {
+        Long userId = subscriber("late-approval-race@example.com");
+        Long paymentId = prorationCheckout(userId);
+        webhook(paymentId, PaymentStatus.CANCELED);
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {});
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        given(paymentGateway.verifyWebhookBasicValidation(any(), any())).willReturn(true);
+        String paid = webhookBody(paymentId, "imp_1", "paid");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> running = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM payments WHERE id = ? FOR UPDATE", paymentId);
+                Future<?> client =
+                        pool.submit(() -> prorationPaymentService.completeProrationPayment(userId, paymentId, "imp_1"));
+                Future<?> webhook = pool.submit(() -> paymentCommandService.processWebhook(new HttpHeaders(), paid));
+                awaitLockWaiters(2);
+                return List.of(client, webhook);
+            });
+            for (Future<?> each : running) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        verify(paymentGateway, times(1)).issueRefund(any(), anyLong());
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("닫힌 뒤 승인된 차액의 환불 결과를 모르면 대사가 이어받아 환불한다")
+    void unsettledLateApprovalRefund_isFinishedByReconciliation() {
+        Long userId = subscriber("late-approval-timeout@example.com");
+        Long paymentId = prorationCheckout(userId);
+        webhook(paymentId, PaymentStatus.CANCELED);
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+        paidWebhook(paymentId);
+        assertThat(paymentStatus(paymentId)).as("재현 전제").isEqualTo("SUCCEEDED");
+        givenRefund(() -> {});
+        staleRefundClaims();
+        given(paymentGateway.findRefundStatus("imp_1", sessionId(paymentId)))
+                .willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
+
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("아직 닫히지 않은 차액의 paid 웹훅은 아무것도 바꾸지 않는다")
+    void paidWebhookOfPendingProration_changesNothing() {
+        Long userId = subscriber("pending-proration-webhook@example.com");
+        Long paymentId = prorationCheckout(userId);
+        Map<String, Object> before = subscription(userId);
+
+        paidWebhook(paymentId);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("PENDING");
+        assertThat(subscription(userId)).isEqualTo(before);
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
     }
 
     @Test
@@ -2314,6 +2419,12 @@ class SubscriptionSettlementTest {
     private String webhookBody(Long paymentId, String impUid, String status) {
         return "{\"imp_uid\":\"" + impUid + "\",\"merchant_uid\":\"" + sessionId(paymentId) + "\",\"status\":\""
                 + status + "\"}";
+    }
+
+    /** 결제사가 승인한 결제의 paid 웹훅이 온다(재검증을 통과한다) */
+    private void paidWebhook(Long paymentId) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        gatewayWebhook(paymentId, "imp_1", "paid");
     }
 
     /** 운영자가 결제사 콘솔에서 결제를 취소해 취소 웹훅이 온다 */

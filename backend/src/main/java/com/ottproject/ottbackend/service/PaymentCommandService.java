@@ -135,10 +135,13 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         validateWebhookData(event);
 
         // 3-1. 차액(proration) 결제의 확정은 전용 확정 경로(ProrationPaymentService 의 클라 확정과 대사)가
-        //       재검증·플랜 변경을 전담한다. 웹훅이 여기서 확정하면 markSucceededAndProvision이 '새 구독'을
-        //       중복 생성하므로 확인만 하고 무시한다(멱등, 200 OK).
-        //       실패·취소는 무시하지 않는다. 결제사 콘솔에서 취소한 결제는 이 웹훅으로만 알 수 있다.
-        if (event.status == PaymentStatus.SUCCEEDED && event.providerSessionId.startsWith("proration_")) {
+        //       재검증·플랜 변경을 전담하므로 확인만 하고 무시한다(멱등, 200 OK).
+        //       실패·취소로 닫힌 뒤에 승인된 차액은 무시하지 않는다. 화면은 이미 실패로 끝났고 대사는 PENDING 만 보므로,
+        //       낸 돈을 돌려줄 기회가 이 웹훅뿐이다.
+        //       실패·취소도 무시하지 않는다. 결제사 콘솔에서 취소한 결제는 이 웹훅으로만 알 수 있다.
+        if (event.status == PaymentStatus.SUCCEEDED
+                && event.providerSessionId.startsWith("proration_")
+                && !isClosedUnpaid(paymentQueryMapper.findByProviderSessionId(event.providerSessionId))) {
             log.info(
                     "차액 결제 웹훅 수신 - 전용 확정 경로가 처리하므로 스킵합니다. merchant_uid: {}",
                     logPaymentReference(event.providerSessionId));
@@ -675,7 +678,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * - 자기 트랜잭션 안에서 실행된다(processWebhook 은 트랜잭션을 열지 않는다).
      *   여기 도달하기 전에 PG 선재검증이 끝나 있으므로, 이 트랜잭션 안에는 외부 호출이 없다.
      *
-     * @return 이 호출이 체크아웃 결제를 성공으로 확정했으면 true
+     * @return 이 호출이 체크아웃 결제나 닫힌 뒤에 승인된 차액을 성공으로 확정했으면 true
      */
     @Transactional
     public boolean applyWebhookEvent(Long paymentId, PaymentWebhookEventDto event) { // 웹훅 반영
@@ -759,6 +762,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         }
 
         if (event.status == PaymentStatus.SUCCEEDED) { // 성공
+            if (isProration(payment)) {
+                return claimLateProrationRefund(payment, event, ts);
+            }
             // 공통 확정 로직으로 수렴(웹훅·클라이언트 확정·대사 배치가 동일 경로 사용, 멱등)
             return markSucceededAndProvision(payment, event.providerPaymentId, event.receiptUrl, ts);
 
@@ -777,6 +783,23 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 이벤트 상태입니다."); // 400
         }
         return false;
+    }
+
+    /**
+     * 실패·취소로 닫힌 뒤에 승인된 차액 — 플랜은 올리지 않고 결제 성공 기록과 전액 환불 시도만 함께 커밋한다.
+     * 클라이언트 확정(ProrationPaymentService.confirmProrationPayment)이 닫힌 결제를 받았을 때와 같은 결과다.
+     *
+     * @return 환불 시도를 남겼으면 true, 확정 요청이 먼저 처리했으면 false
+     */
+    private boolean claimLateProrationRefund(Payment payment, PaymentWebhookEventDto event, LocalDateTime paidAt) {
+        if (!isClosedUnpaid(payment)) {
+            return false;
+        }
+        payment.applyGatewaySuccess(event.providerPaymentId, event.receiptUrl, paidAt);
+        paymentRepository.save(payment);
+        idempotencyKeyRepository.save(unappliedRefundClaim(payment.getId(), LocalDateTime.now()));
+        log.warn("닫힌 차액 결제가 뒤늦게 승인됨 - 전액 환불 예정, paymentId: {}", payment.getId());
+        return true;
     }
 
     /**
@@ -1040,6 +1063,12 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 && payment.getProviderSessionId().startsWith("proration_");
     }
 
+    /** 확정되지 않은 채 실패·취소로 닫힌 결제인가. 결제사는 이런 결제도 뒤늦게 승인할 수 있다. */
+    static boolean isClosedUnpaid(Payment payment) {
+        return payment != null
+                && (payment.getStatus() == PaymentStatus.FAILED || payment.getStatus() == PaymentStatus.CANCELED);
+    }
+
     /**
      * 환불 대상 — 트랜잭션 밖에서 환불 API 를 부르기 위해 결제에서 뽑아둔 값들.
      * - 트랜잭션이 닫힌 뒤에 쓰이므로 엔티티를 그대로 들고 나가지 않는다(지연 로딩 필드 접근 방지).
@@ -1066,7 +1095,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     public static final String REFUND_KEY_PURPOSE = "payment.refund";
 
     /**
-     * 구독에 반영하지 않은 결제(차액 이중 납부, 구독 종료 뒤 낸 차액, 이용 중인 멤버십과 다른 플랜의 결제) 환불의 용도 값.
+     * 구독에 반영하지 않은 결제(차액 이중 납부, 구독 종료 뒤 낸 차액, 닫힌 뒤에 승인된 차액, 이용 중인 멤버십과 다른 플랜의
+     * 결제) 환불의 용도 값.
      * 키 값은 사용자 환불과 같은 규칙(결제당 하나)이라 둘 중 하나만 나가고, 용도로 갈리는 것은 뒤처리다: 구독을 바꾸지 않고,
      * 환불이 나가지 않았으면 대사가 선점을 푸는 대신 다시 환불한다. 문자열은 idempotency_keys 에 저장되는 값이라, 바꾸면 이미
      * 커밋된 시도를 대사가 찾지 못한다.
@@ -1317,7 +1347,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 self.refundUnapplied(paymentId);
             } catch (Exception e) {
                 log.warn(
-                        "다른 플랜 결제의 환불 미확정 - 대사가 이어받음, paymentId: {}, error: {}",
+                        "반영하지 않은 결제의 환불 미확정 - 대사가 이어받음, paymentId: {}, error: {}",
                         paymentId,
                         e.getClass().getSimpleName());
             }
