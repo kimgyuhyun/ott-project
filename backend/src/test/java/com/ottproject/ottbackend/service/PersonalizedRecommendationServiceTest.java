@@ -219,6 +219,18 @@ class PersonalizedRecommendationServiceTest {
     }
 
     @Test
+    @DisplayName("태그가 같으면 회원 별점과 외부 점수의 절반을 견줘 평점순으로 추천한다")
+    void ordersSameTagByRatingOrExternalScore() {
+        Long favorite = anime("추천작 찜", 9.8, false, actionTag);
+        Long rated = anime("추천작 회원 별점", null, false, actionTag);
+        jdbc.update("update anime set rating = 4.0, rating_count = 1 where id = ?", rated);
+        Long external = anime("추천작 외부 점수", 9.0, false, actionTag);
+        favorite(favorite);
+
+        assertThat(recommend(20)).containsExactly(favorite, external, rated);
+    }
+
+    @Test
     @DisplayName("인기 순위는 최근 24시간의 활동만 센다")
     void trendingCountsOnlyLast24Hours() {
         Long old = anime("추천작 어제", 5.0, false, actionTag);
@@ -252,15 +264,15 @@ class PersonalizedRecommendationServiceTest {
         return jdbc.queryForObject("insert into tags (name) values (?) returning id", Long.class, name);
     }
 
-    private Long anime(String title, Double rating, boolean popular, Long tagId) {
+    private Long anime(String title, Double externalScore, boolean popular, Long tagId) {
         Long id = jdbc.queryForObject(
-                "insert into anime (title, status, age_rating, rating, is_popular, is_active, is_exclusive, is_new,"
+                "insert into anime (title, status, age_rating, external_score, is_popular, is_active, is_exclusive, is_new,"
                         + " is_completed, is_subtitle, is_dub, is_simulcast)"
                         + " values (?, 'ONGOING', '전체 이용가', ?, ?, true, false, false, false, true, false, false)"
                         + " returning id",
                 Long.class,
                 title,
-                rating,
+                externalScore,
                 popular);
         jdbc.update("insert into anime_tags (anime_id, tag_id) values (?, ?)", id, tagId);
         return id;

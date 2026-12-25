@@ -117,9 +117,12 @@ public class SimpleAnimeDataCollectorService {
                 return false; // finally 블록에서 ThreadLocal 정리됨
             }
 
-            // 5. 이미 수집한 작품이면 방영 정보만 갱신한다. 제목은 운영자나 보강이 바꾸므로 MAL ID 로 찾는다
+            // 5. 이미 수집한 작품이면 외부 점수와 방영 정보만 갱신한다. 제목은 운영자나 보강이 바꾸므로 MAL ID 로 찾는다
             Optional<Anime> collected = animeRepository.findByMalId(malId);
             if (collected.isPresent()) {
+                if (anime.getExternalScore() != null) {
+                    collected.get().setExternalScore(anime.getExternalScore());
+                }
                 return refreshAiring(collected.get(), anime, details.getStatus() != null);
             }
 

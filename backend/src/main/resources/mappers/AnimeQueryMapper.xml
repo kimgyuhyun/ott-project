@@ -9,6 +9,14 @@
 -->
 <mapper namespace="com.ottproject.ottbackend.mybatis.AnimeQueryMapper"> <!-- 인터페이스 FQCN 과 매핑 -->
 
+    <!--
+      평점순 정렬에 쓰는 값(5점 만점)
+      - 회원 별점이 없으면 외부 점수(10점 만점)를 반으로 나눠 순서에만 쓴다. 화면에는 rating 만 보낸다.
+      - 0 은 별점이 없다는 뜻이다. 둘 다 없으면 0 으로 두어 맨 뒤로 보낸다(DESC 에서 NULL 은 맨 앞에 온다).
+      - 식을 바꾸면 인덱스 idx_anime_active_rating_order 도 같은 식으로 다시 만들어야 한다.
+    -->
+    <sql id="rating_order">COALESCE(NULLIF(a.rating, 0), a.external_score / 2, 0)</sql>
+
     <!-- 목록 조회용 공통 FROM/JOIN 블록 -->
     <sql id="base_list_from"> <!-- 다른 쿼리에서 include 로 재사용 -->
         FROM anime a <!-- FROM: 통합 애니 테이블 a 에서 시작 -->
@@ -72,6 +80,7 @@
         a.poster_url AS posterUrl, <!-- DTO.posterUrl (snake→camel alias) -->
         a.rating AS rating, <!-- DTO.rating -->
         a.rating_count AS ratingCount, <!-- DTO.ratingCount -->
+        <include refid="rating_order"/> AS ratingOrder, <!-- DTO.ratingOrder -->
         a.is_dub AS isDub, <!-- DTO.isDub -->
         a.is_subtitle AS isSubtitle, <!-- DTO.isSubtitle -->
         a.is_exclusive AS isExclusive, <!-- DTO.isExclusive -->
@@ -87,7 +96,7 @@
         <choose>
             <!-- 평점 정렬 커서: (rating < cursorRating) OR (rating = cursorRating AND id < cursorId) -->
             <when test="sort == 'rating' and cursorRating != null and cursorId != null">
-                AND (a.rating &lt; #{cursorRating} OR (a.rating = #{cursorRating} AND a.id &lt; #{cursorId}))
+                AND (<include refid="rating_order"/> &lt; #{cursorRating} OR (<include refid="rating_order"/> = #{cursorRating} AND a.id &lt; #{cursorId}))
             </when>
             <!-- 인기 정렬 커서: 보조키 id 기반 커서 -->
             <when test="sort == 'popular' and cursorId != null">
@@ -100,7 +109,7 @@
         </choose>
         ORDER BY
         <choose> <!-- 정렬 분기: sort 파라미터가 rating/year/popular 인지에 따라 주요 키 선택, 보조키는 최신순(id DESC) -->
-            <when test="sort == 'rating'"> a.rating DESC, a.id DESC </when> <!-- 평점 높은 순 → 같은 평점이면 최신순 -->
+            <when test="sort == 'rating'"> <include refid="rating_order"/> DESC, a.id DESC </when> <!-- 평점 높은 순 → 같은 평점이면 최신순 -->
             <when test="sort == 'year'"> a.year DESC, a.id DESC </when> <!-- 최신 연도 우선 → 같은 연도면 최신순 -->
             <when test="sort == 'popular'"> a.is_popular DESC, a.id DESC </when> <!-- 인기 플래그 우선 → 최신순 -->
             <otherwise> a.id DESC </otherwise> <!-- 기본: 최신 등록순 -->
@@ -133,7 +142,7 @@
           AND a.is_new = TRUE
           AND a.is_completed = FALSE
           AND a.status &lt;&gt; 'COMPLETED'
-        ORDER BY a.rating DESC, a.id DESC
+        ORDER BY <include refid="rating_order"/> DESC, a.id DESC
         LIMIT #{limit}
     </select>
 

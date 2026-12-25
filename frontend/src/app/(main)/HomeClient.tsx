@@ -24,7 +24,7 @@ export interface Anime {
   id: number;
   title: string;
   posterUrl: string;
-  rating: number;
+  rating: number | null;
   status: string;
   type: string;
   year: number;

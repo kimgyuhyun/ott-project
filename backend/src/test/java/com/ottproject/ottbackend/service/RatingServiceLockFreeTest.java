@@ -46,6 +46,9 @@ class RatingServiceLockFreeTest {
     @Mock
     private AnimeRepository animeRepository;
 
+    @Mock
+    private AnimeCacheService animeCacheService;
+
     @InjectMocks
     private RatingService ratingService;
 

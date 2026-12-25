@@ -161,6 +161,21 @@ class AnimeAiringRefreshTest {
     }
 
     @Test
+    @DisplayName("수집한 점수는 외부 점수 칸에만 들어가고, 다시 수집해도 회원 별점은 그대로다")
+    void collectsScoreIntoExternalScoreOnly() {
+        assertThat(saved().getRating()).isNull();
+        assertThat(saved().getRatingCount()).isZero();
+        assertThat(saved().getExternalScore()).isEqualTo(8.7);
+        jdbc.update("update anime set rating = 5.0, rating_count = 1, external_score = null where id = ?", animeId);
+
+        collector.collectAnime(MAL_ID);
+
+        assertThat(saved().getExternalScore()).isEqualTo(8.7);
+        assertThat(saved().getRating()).isEqualTo(5.0);
+        assertThat(saved().getRatingCount()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("응답에 방영 상태가 없으면 저장된 상태를 바꾸지 않는다")
     void ignoresResponseWithoutStatus() {
         jikanReturns(null, null, null);
@@ -196,6 +211,8 @@ class AnimeAiringRefreshTest {
         details.setMal_id(MAL_ID);
         details.setTitle("재수집 확인용 작품");
         details.setRating("PG-13 - Teens 13 or older");
+        details.setScore(8.7);
+        details.setScored_by(120000);
         details.setStatus(status);
         details.setEpisodes(episodes);
         AnimeDetailsJikanDto.Aired aired = new AnimeDetailsJikanDto.Aired();

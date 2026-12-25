@@ -28,6 +28,7 @@ public class RatingService {
     private final RatingQueryMapper ratingQueryMapper; // MyBatis 조회
     private final UserRepository userRepository;
     private final AnimeRepository animeRepository;
+    private final AnimeCacheService animeCacheService;
 
     public void createOrUpdateRating(Long userId, Long aniId, Double score) {
         // 서버측 범위 검증: 1.0~5.0, 0.5 단위만 허용(집계 평점/분포 오염 방지)
@@ -138,8 +139,10 @@ public class RatingService {
             Long cnt = ratingQueryMapper.countRatingsByAnimeId(aniId);
             // 집계 컬럼만 바꾸는 UPDATE 다. 엔티티를 읽어 세터로 고치면 @Version 과 updatedAt 까지 올라가서,
             // 별점 하나에 관리자의 열린 큐레이션 폼이 409 로 거절된다(AnimeRepository.updateRatingAggregates 주석).
-            int updated = animeRepository.updateRatingAggregates(
-                    aniId, avg == null ? 0.0 : avg, cnt == null ? 0 : cnt.intValue());
+            // 별점이 하나도 없으면 0점이 아니라 "평점 없음"(null)이다.
+            int count = cnt == null ? 0 : cnt.intValue();
+            int updated = animeRepository.updateRatingAggregates(aniId, count == 0 ? null : avg, count);
+            animeCacheService.evictDetail(aniId); // 상세 화면이 지운 별점을 계속 보여주지 않게 한다
             log.debug("Aggregates updated aniId={}, rating={}, ratingCount={}, rows={}", aniId, avg, cnt, updated);
         } catch (Exception e) {
             log.warn("updateAnimeAggregates failed aniId={}, error={}", aniId, e.toString());

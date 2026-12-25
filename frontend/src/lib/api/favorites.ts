@@ -7,7 +7,7 @@ export interface FavoriteAnime {
   animeId: number;
   title: string;
   posterUrl: string;
-  rating: number;
+  rating: number | null;
   favoritedAt: string;
 }
 

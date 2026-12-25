@@ -264,7 +264,7 @@ public class PersonalizedRecommendationService {
      * 애니메이션 점수 계산 (태그 가중치 기반)
      */
     private double calculateAnimeScore(AnimeListDto anime, Map<Long, Double> tagWeights) {
-        double rating = anime.getRating() == null ? 0.0 : anime.getRating(); // 아직 평점이 없는 작품은 null 이다
+        double rating = anime.getRatingOrder(); // 후보를 고른 평점순과 같은 값
         try {
             List<Long> animeTagIds = animeQueryMapper.findTagIdsByAnimeId(anime.getAniId());
 

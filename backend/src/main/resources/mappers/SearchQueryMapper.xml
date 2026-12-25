@@ -54,7 +54,7 @@
         COALESCE(a.title, a.title_en) AS title <!-- DTO.title -->
         FROM anime a <!-- 대상 테이블 -->
         <include refid="base_where"/> <!-- 활성+키워드 -->
-        ORDER BY a.is_popular DESC, a.rating DESC, a.id DESC <!-- 노출 우선순위 -->
+        ORDER BY a.is_popular DESC, <include refid="com.ottproject.ottbackend.mybatis.AnimeQueryMapper.rating_order"/> DESC, a.id DESC <!-- 노출 우선순위 -->
         LIMIT #{limit} <!-- 최대 건수 -->
     </select>
 
@@ -79,7 +79,7 @@
         <include refid="base_where"/> <!-- 활성+키워드 -->
         ORDER BY
         <choose> <!-- 정렬 분기 -->
-            <when test="sort == 'rating'"> a.rating DESC, a.id DESC </when> <!-- 평점순 -->
+            <when test="sort == 'rating'"> <include refid="com.ottproject.ottbackend.mybatis.AnimeQueryMapper.rating_order"/> DESC, a.id DESC </when> <!-- 평점순 -->
             <when test="sort == 'year'"> a.year DESC, a.id DESC </when> <!-- 최신연도순 -->
             <when test="sort == 'popular'"> a.is_popular DESC, a.id DESC </when> <!-- 인기순 -->
             <otherwise> a.id DESC </otherwise> <!-- 최신 등록순 -->
