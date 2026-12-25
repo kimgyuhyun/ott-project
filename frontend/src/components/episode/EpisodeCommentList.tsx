@@ -10,6 +10,7 @@ import {
   createEpisodeReply,
 } from "@/lib/api/episodeComments";
 import { getCurrentUser } from "@/lib/api/auth";
+import { fetchMoreItems, mergeFirstPage } from "@/lib/pagedList";
 import DropdownMenu from "@/components/ui/DropdownMenu";
 import LoginRequiredModal from "@/components/auth/LoginRequiredModal";
 import styles from "./EpisodeCommentList.module.css";
@@ -25,6 +26,9 @@ export default function EpisodeCommentList({
 }: EpisodeCommentListProps) {
   const [comments, setComments] = useState<EpisodeComment[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [showReplyForm, setShowReplyForm] = useState<number | null>(null);
@@ -37,6 +41,7 @@ export default function EpisodeCommentList({
   const [isCommentFocused, setIsCommentFocused] = useState(false);
   const [focusedReplyId, setFocusedReplyId] = useState<number | null>(null);
   const scrollYRef = useRef<number>(0);
+  const listVersionRef = useRef(0); // 다른 회차로 넘어가기 전에 보낸 요청의 응답을 버린다
 
   const formatRelativeTime = (iso?: string, updatedIso?: string) => {
     if (!iso) return "";
@@ -110,55 +115,96 @@ export default function EpisodeCommentList({
   };
 
   const loadComments = async () => {
+    const version = ++listVersionRef.current;
     try {
       setIsLoading(true);
       saveScroll();
       const data = await getEpisodeComments(episodeId);
+      if (version !== listVersionRef.current) return;
       console.log("📡 댓글 API 응답:", data);
       setComments(data.items);
+      setHasMore(data.items.length < data.total);
     } catch (error) {
       console.error("댓글 로드 실패:", error);
     } finally {
-      setIsLoading(false);
+      if (version === listVersionRef.current) setIsLoading(false);
       setTimeout(() => restoreScroll(), 0);
+    }
+  };
+
+  // 첫 쪽만 다시 읽는다. 펼쳐 둔 댓글은 그대로 둔다.
+  const refreshFirstPage = async () => {
+    const version = listVersionRef.current;
+    try {
+      const data = await getEpisodeComments(episodeId);
+      if (version !== listVersionRef.current) return;
+      setComments((prev) => mergeFirstPage(data.items, prev));
+      setHasMore(
+        (prev) =>
+          prev || mergeFirstPage(data.items, comments).length < data.total,
+      );
+    } catch (error) {
+      console.error("댓글 새로고침 실패:", error);
+    }
+  };
+
+  const loadMoreComments = async () => {
+    const version = listVersionRef.current;
+    setIsLoadingMore(true);
+    try {
+      const more = await fetchMoreItems(comments, (page) =>
+        getEpisodeComments(episodeId, page),
+      );
+      if (version !== listVersionRef.current) return;
+      setComments((prev) => [...prev, ...more.items]);
+      setHasMore(more.hasMore);
+    } catch (error) {
+      console.error("댓글 더 보기 실패:", error);
+      alert("댓글을 불러오는 데에 실패했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsLoadingMore(false);
     }
   };
 
   const handleCreateComment = async () => {
     if (!newComment.content.trim()) return;
 
+    setIsSubmitting(true);
     try {
       saveScroll();
       await createEpisodeComment(episodeId, { content: newComment.content });
       setNewComment({ content: "" });
-      loadComments();
+      await refreshFirstPage();
       setTimeout(() => restoreScroll(), 0);
     } catch (error) {
       console.error("댓글 작성 실패:", error);
+      alert("댓글 작성에 실패했습니다. 다시 시도해주세요.");
       setTimeout(() => restoreScroll(), 0);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleUpdateComment = async () => {
     if (!editingComment || !editingComment.content.trim()) return;
 
-    const prev = comments;
     const targetId = editingComment.id;
     const newContent = editingComment.content;
 
-    setComments((prevComments) =>
-      prevComments.map((c) =>
-        c.id === targetId ? { ...c, content: newContent } : c,
-      ),
-    );
-    setEditingComment(null);
-
+    setIsSubmitting(true);
     try {
       await updateEpisodeComment(episodeId, targetId, { content: newContent });
+      setComments((prevComments) =>
+        prevComments.map((c) =>
+          c.id === targetId ? { ...c, content: newContent } : c,
+        ),
+      );
+      setEditingComment(null);
     } catch (error) {
       console.error("댓글 수정 실패:", error);
-      setComments(prev);
-      loadComments();
+      alert("댓글 수정에 실패했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -177,7 +223,7 @@ export default function EpisodeCommentList({
     } catch (error) {
       console.error("댓글 삭제 실패:", error);
       setComments(prev);
-      loadComments();
+      refreshFirstPage();
       setTimeout(() => restoreScroll(), 0);
     }
   };
@@ -291,6 +337,7 @@ export default function EpisodeCommentList({
             placeholder="댓글을 작성해주세요."
             className={styles.commentTextarea}
             rows={3}
+            maxLength={500}
           />
           {isCommentFocused && (
             <div className={styles.formButtons}>
@@ -305,6 +352,7 @@ export default function EpisodeCommentList({
               </button>
               <button
                 onClick={handleCreateComment}
+                disabled={isSubmitting}
                 className={styles.saveButton}
               >
                 작성
@@ -330,6 +378,7 @@ export default function EpisodeCommentList({
                   }
                   className={styles.editTextarea}
                   rows={2}
+                  maxLength={500}
                 />
                 <div className={styles.editButtons}>
                   <button
@@ -340,6 +389,7 @@ export default function EpisodeCommentList({
                   </button>
                   <button
                     onClick={handleUpdateComment}
+                    disabled={isSubmitting}
                     className={styles.editSaveButton}
                   >
                     수정
@@ -472,6 +522,7 @@ export default function EpisodeCommentList({
                       placeholder="답글을 작성해주세요."
                       className={styles.replyTextarea}
                       rows={3}
+                      maxLength={500}
                     />
                     {focusedReplyId === comment.id && (
                       <div className={styles.replyFormButtons}>
@@ -488,6 +539,7 @@ export default function EpisodeCommentList({
                         <button
                           onClick={async () => {
                             if (!newComment.content.trim()) return;
+                            setIsSubmitting(true);
                             try {
                               saveScroll();
                               await createEpisodeReply(
@@ -507,10 +559,15 @@ export default function EpisodeCommentList({
                               setTimeout(() => restoreScroll(), 0);
                             } catch (error) {
                               console.error("답글 작성 실패:", error);
+                              alert(
+                                "답글 작성에 실패했습니다. 다시 시도해주세요.",
+                              );
                               setTimeout(() => restoreScroll(), 0);
+                            } finally {
+                              setIsSubmitting(false);
                             }
                           }}
-                          disabled={!newComment.content.trim()}
+                          disabled={isSubmitting || !newComment.content.trim()}
                           className={styles.saveButton}
                         >
                           작성
@@ -562,6 +619,7 @@ export default function EpisodeCommentList({
                               }
                               className={styles.replyEditTextarea}
                               rows={2}
+                              maxLength={500}
                             />
                             <div className={styles.replyEditButtons}>
                               <button
@@ -577,6 +635,7 @@ export default function EpisodeCommentList({
                                     !editingReply.content.trim()
                                   )
                                     return;
+                                  setIsSubmitting(true);
                                   try {
                                     await updateEpisodeComment(
                                       episodeId,
@@ -588,8 +647,14 @@ export default function EpisodeCommentList({
                                     setEditingReply(null);
                                   } catch (e) {
                                     console.log("대댓글 수정 실패:", e);
+                                    alert(
+                                      "답글 수정에 실패했습니다. 다시 시도해주세요.",
+                                    );
+                                  } finally {
+                                    setIsSubmitting(false);
                                   }
                                 }}
+                                disabled={isSubmitting}
                                 className={styles.replyEditSaveButton}
                               >
                                 수정
@@ -718,6 +783,16 @@ export default function EpisodeCommentList({
           </div>
         ))}
       </div>
+
+      {hasMore && (
+        <button
+          onClick={loadMoreComments}
+          disabled={isLoadingMore}
+          className={styles.replyButton}
+        >
+          댓글 더 보기
+        </button>
+      )}
     </div>
   );
 }

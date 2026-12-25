@@ -33,6 +33,10 @@ async function apiCall<T>(
     throw new Error(`API Error: ${response.status} ${errorText}`);
   }
 
+  // 읽음 처리는 본문 없는 204 를 준다
+  const contentType = response.headers.get("content-type");
+  if (!contentType?.includes("application/json")) return undefined as T;
+
   return response.json();
 }
 
