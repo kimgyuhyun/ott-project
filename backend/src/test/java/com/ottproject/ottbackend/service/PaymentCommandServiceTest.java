@@ -414,7 +414,9 @@ class PaymentCommandServiceTest {
         // 과거 회귀: 리스너의 블랭킷 catch 로 구독 생성 실패가 묻혀 돈만 받고 혜택이 안 나갔다
         assertThatThrownBy(() -> service.applyWebhookEvent(1L, succeededEvent()))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("멤버십 구독 생성 실패");
+                .hasRootCauseMessage("subscribe boom") // 원인은 로그용으로 예외에만 붙는다
+                .extracting(e -> ((ResponseStatusException) e).getReason())
+                .isEqualTo("멤버십 구독 생성 실패");
         verify(outboxEventRepository, never()).save(any());
     }
 
@@ -428,7 +430,9 @@ class PaymentCommandServiceTest {
 
         assertThatThrownBy(() -> service.applyWebhookEvent(1L, succeededEvent()))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("아웃박스 이벤트 적재 실패");
+                .hasRootCauseMessage("db down")
+                .extracting(e -> ((ResponseStatusException) e).getReason())
+                .isEqualTo("아웃박스 이벤트 적재 실패");
     }
 
     // ===== 웹훅 진입점(processWebhook): 실패/취소 웹훅 위조 방어 =====

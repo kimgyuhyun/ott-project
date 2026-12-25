@@ -1304,7 +1304,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                     "멤버십 구독 생성 실패 - paymentId: {}, error: {}",
                     payment.getId(),
                     e.getClass().getSimpleName());
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "멤버십 구독 생성 실패: " + e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "멤버십 구독 생성 실패", e);
         }
 
         // [Kafka/Outbox] 결제 확정과 "같은 트랜잭션"으로 부수효과 이벤트를 아웃박스에 적재한다.
@@ -1335,7 +1335,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                     "아웃박스 이벤트 적재 실패 - paymentId: {}, error: {}",
                     payment.getId(),
                     e.getClass().getSimpleName());
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패", e);
         }
         return true;
     }

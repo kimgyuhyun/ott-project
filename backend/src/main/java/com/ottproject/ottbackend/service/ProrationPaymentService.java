@@ -470,7 +470,7 @@ public class ProrationPaymentService {
         } catch (Exception e) {
             // 아웃박스 적재는 결제 확정/플랜 변경과 원자적이어야 한다(영수증 메일 유실 방지). 실패 시 함께 롤백한다.
             log.error("차액 결제 아웃박스 이벤트 적재 실패 - paymentId: {}", payment.getId(), e);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패", e);
         }
 
         log.info("차액 결제 완료 처리 완료 - userId: {}, paymentId: {}, targetPlan: {}", userId, paymentId, targetPlanCode);

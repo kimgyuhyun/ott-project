@@ -1203,6 +1203,27 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    @Test
+    @DisplayName("차액 확정이 영수증 이벤트 저장에서 실패하면 응답 문구에 원인을 싣지 않고 확정과 플랜 변경을 되돌린다")
+    void prorationConfirmFailure_hidesCauseAndRollsBack() {
+        Long userId = subscriber("outbox-failure@example.com");
+        Long paymentId = prorationCheckout(userId);
+        beforeOutbox.set(() -> {
+            throw new IllegalStateException("db down");
+        });
+        Throwable thrown;
+        try {
+            thrown = catchThrowable(() -> completeProration(userId, paymentId, "imp_1"));
+        } finally {
+            beforeOutbox.set(() -> {});
+        }
+
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class).hasRootCauseMessage("db down");
+        assertThat(((ResponseStatusException) thrown).getReason()).isEqualTo("아웃박스 이벤트 적재 실패");
+        assertThat(paymentStatus(paymentId)).isEqualTo("PENDING");
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
     // ===== 닫힌 뒤에 승인된 차액 결제 =====
 
     @ParameterizedTest
