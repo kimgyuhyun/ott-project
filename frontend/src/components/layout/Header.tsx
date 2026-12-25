@@ -88,11 +88,11 @@ export default function Header() {
   // 멤버십 링크 결정 (멤버십 구독 중이거나 사용 가능 기간 내의 멤버는 모두 guide로)
   const getMembershipLink = () => {
     if (userMembership) {
-      // 멤버십이 있고, 현재 시간이 endAt 이전이면 사용 가능 기간 내
+      // 이용 중이거나(갱신 청구를 기다리는 동안에는 endAt 이 지나도 ACTIVE), 현재 시간이 endAt 이전이면 사용 가능 기간 내
       const now = new Date();
       const endDate = new Date(userMembership.endAt);
 
-      if (now < endDate) {
+      if (userMembership.status === "ACTIVE" || now < endDate) {
         return "/membership/guide"; // 멤버십 구독 중이거나 사용 가능 기간 내
       }
     }

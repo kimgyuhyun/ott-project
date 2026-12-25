@@ -162,14 +162,8 @@ function PlayerContent() {
           return;
         }
         const membership = await getUserMembership();
-        const status: string | undefined = membership?.status;
-        const endAt: string | undefined = membership?.endAt;
-        const now = new Date();
-        const endDate = endAt ? new Date(endAt) : null;
-        const active =
-          status === "ACTIVE" &&
-          (!!endDate ? endDate.getTime() > now.getTime() : true);
-        setHasMembership(!!active);
+        // 종료 시각은 보지 않는다. 갱신 청구를 기다리는 동안에는 종료 시각이 지나도 서버가 ACTIVE 로 준다.
+        setHasMembership(membership?.status === "ACTIVE");
       } catch {
         setHasMembership(false);
       }

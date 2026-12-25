@@ -22,13 +22,22 @@ import org.springframework.stereotype.Repository;
  * - 구독 엔티티의 CUD 및 상태/기간 기준 조회를 제공하는 JPA 리포지토리.
  *
  * 메서드 개요
- * - findActiveEffectiveByUser: 주어진 시점(now)에 유효한 사용자 구독(ACTIVE) 조회
+ * - findActiveEffectiveByUser: 주어진 시점(now)에 이용할 수 있는 사용자 구독(ACTIVE) 조회. 갱신 유예 중인 구독을 포함한다
  * - findTopByUser_IdOrderByStartAtDesc: 사용자 최근 구독(상태 무관) 조회
  * - findActiveEffectiveByUserForUpdate: 유효한 구독을 고치는 경로용 행 락 조회
  * - findAllByUserAndStatusInForUpdate: 주어진 상태들의 구독 전체 조회(탈퇴 시 즉시 해지 대상)
  */
 @Repository
 public interface MembershipSubscriptionRepository extends JpaRepository<MembershipSubscription, Long> {
+    // 이용 자격 판정용. 갱신 청구를 기다리는 구독(MembershipSubscription.RENEWAL_GRACE)도 유효하다.
+    // 구독을 고치는 경로는 이 조회가 아니라 유예가 없는 findActiveEffectiveByUserForUpdate 를 쓴다: 이미 끝난 기간에는
+    // 차액이나 플랜 변경을 적용할 것이 없다.
+    default Optional<MembershipSubscription> findActiveEffectiveByUser(
+            Long userId, MembershipSubscriptionStatus status, LocalDateTime now) {
+        return findActiveEffectiveOrRenewingByUser(
+                userId, status, now, now.minus(MembershipSubscription.RENEWAL_GRACE));
+    }
+
     // 가독성을 위한 JPQL 메서드로 대체
     // limit 1 은 필수다: 유효한 구독이 둘 이상이면 Optional 반환 타입 때문에
     // IncorrectResultSizeDataAccessException 이 터진다(정렬만으로는 한 건으로 좁혀지지 않는다).
@@ -40,16 +49,18 @@ public interface MembershipSubscriptionRepository extends JpaRepository<Membersh
 		where s.user.id = :userId
 		  and s.status = :status
 		  and s.startAt <= :now
-		  and (s.endAt is null or s.endAt >= :now)
+		  and (s.endAt is null or s.endAt >= :now
+		       or (s.autoRenew = true and s.cancelAtPeriodEnd = false and s.endAt >= :graceFrom))
 		order by s.startAt desc
 		limit 1
 	""")
-    Optional<MembershipSubscription> findActiveEffectiveByUser(
+    Optional<MembershipSubscription> findActiveEffectiveOrRenewingByUser(
             @Param("userId") Long userId,
             @Param("status") MembershipSubscriptionStatus status,
-            @Param("now") LocalDateTime now);
+            @Param("now") LocalDateTime now,
+            @Param("graceFrom") LocalDateTime graceFrom);
 
-    // 지금 유효한 구독을 고치려는 경로 전용 조회(위 조회 + 비관적 쓰기 락).
+    // 지금 유효한 구독을 고치려는 경로 전용 조회(위 조회에서 갱신 유예를 빼고 비관적 쓰기 락을 더한 것).
     //
     // 락이 필요한 이유: 이 엔티티의 UPDATE 는 전체 컬럼을 쓴다. 잠그지 않고 읽어 고치면 그사이 다른 경로가 커밋한
     // 변경을 읽어둔 옛 값으로 되돌린다(차액 결제 확정 중에 커밋된 해지 예약이 사라졌다).

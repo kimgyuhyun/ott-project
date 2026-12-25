@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
  * - 구독 테이블 기준으로 사용자 멤버십 자격을 판별한다.
  *
  * 메서드 개요
- * - isMember: ACTIVE 상태의 유효 구독 존재 여부로 멤버십 여부 판단
+ * - isMember: ACTIVE 상태의 유효 구독(갱신 유예 포함) 존재 여부로 멤버십 여부 판단
  */
 @Service
 @Lazy

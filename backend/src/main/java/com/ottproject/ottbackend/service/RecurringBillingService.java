@@ -45,12 +45,13 @@ import org.springframework.transaction.annotation.Transactional;
  *   같은 시도는 같은 uid 이므로 payments 의 유니크 제약이 중복 배달의 두 번째 청구를 삽입 단계에서 떨어뜨린다.
  *   이게 1차 방어선이고, 비관적 락은 그 위에서 상태 전이를 직렬화하는 보조 수단이다.
  * - 그 PENDING 행은 동시에 회수 지점이기도 하다. 응답을 못 받거나 프로세스가 죽어도 행이 남아
- *   PaymentReconciliationService 가 아임포트에 역조회해 확정/실패로 정리한다.
+ *   PaymentReconciliationService 가 아임포트에 역조회해 확정/실패로 정리한다. 기록이 없으면 다시 청구하도록 지운다.
  *
  * 메서드 개요
  * - runRecurringBilling: 정기결제 배치(스케줄)
  * - retryBilling: MQ 지연 메시지 도착 시 해당 구독 한 건만 재청구
  * - reconcileRebillPayment: 대사 배치가 찾아낸 재청구 PENDING 결제 확정
+ * - discardUnsentCharge: 결제사에 닿지 않은 재청구 기록을 지워 다음 배치가 다시 청구하게 함
  */
 @Slf4j // 로깅 추가
 @Service // 서비스 빈 등록
@@ -603,6 +604,35 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                         ? ReconcileOutcome.UNSETTLED
                         : ReconcileOutcome.INCONCLUSIVE;
         }
+    }
+
+    /**
+     * 결제사에 기록이 없는 재청구 정리 — 청구 요청이 닿지 않았으므로 기록을 지우고 다음 배치가 다시 청구하게 한다.
+     * - FAILED·CANCELED 로 닫으면 안 된다. 스윕이 닫힌 merchant_uid 를 거절된 시도로 보고 멀쩡한 회원을 연체로 바꾼다.
+     *   행을 지우면 같은 merchant_uid 로 다시 청구하므로, 앞 요청이 뒤늦게 처리되더라도 주문번호가 하나다.
+     * - 연체 구독은 다음 청구일이 며칠 뒤라 지금으로 당긴다. ACTIVE 는 청구일이 이미 지났거나, 그사이 사용자가 직접 결제해
+     *   미래로 옮겨진 것이다. 뒤의 경우를 당기면 방금 낸 기간을 또 청구한다.
+     * - 호출자가 만든 지 5분이 지난 결제만 넘긴다. 청구 호출의 제한 시간보다 길어, 아직 나가는 중인 청구를 지우지 않는다.
+     *
+     * @return 지웠으면 SETTLED, 결제사에 묻는 동안 다른 경로가 먼저 정리했으면 UNSETTLED
+     */
+    @Transactional
+    public ReconcileOutcome discardUnsentCharge(Long paymentId, LocalDateTime now) {
+        userRepository.limitLockWait("5s");
+        Payment payment = paymentRepository.findByIdForUpdate(paymentId).orElse(null);
+        if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
+            return ReconcileOutcome.UNSETTLED;
+        }
+        Long subscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
+        if (subscriptionId != null) {
+            subscriptionRepository
+                    .findByIdForUpdateWaiting(subscriptionId)
+                    .filter(sub -> sub.getStatus() == MembershipSubscriptionStatus.PAST_DUE && sub.isAutoRenew())
+                    .ifPresent(sub -> sub.scheduleNextBillingAt(now));
+        }
+        paymentRepository.delete(payment);
+        log.info("결제사에 닿지 않은 재청구 기록 삭제 - paymentId: {}, subscriptionId: {}", paymentId, subscriptionId);
+        return ReconcileOutcome.SETTLED;
     }
 
     /**

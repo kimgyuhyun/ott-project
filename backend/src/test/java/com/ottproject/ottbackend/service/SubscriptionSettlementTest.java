@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto;
 import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
+import com.ottproject.ottbackend.dto.PaymentCheckoutCreateRequestDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
 import com.ottproject.ottbackend.entity.MembershipPlan;
@@ -98,6 +99,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @Import({
     MyBatisSliceTestSupport.class, // 배치 대상 선정 SQL 을 실제 매퍼 XML 로 실행한다
     MembershipCommandService.class,
+    MembershipEligibilityService.class,
+    MembershipReadService.class,
     RecurringBillingService.class,
     BillingAttemptRecorder.class,
     PaymentCommandService.class,
@@ -163,6 +166,12 @@ class SubscriptionSettlementTest {
 
     @Autowired
     private MembershipCommandService membershipCommandService;
+
+    @Autowired
+    private MembershipEligibilityService membershipEligibilityService;
+
+    @Autowired
+    private MembershipReadService membershipReadService;
 
     @Autowired
     private RecurringBillingService recurringBillingService;
@@ -304,12 +313,15 @@ class SubscriptionSettlementTest {
     // ===== 결과 불명으로 닫힌 재청구 =====
 
     @Test
-    @DisplayName("결제사 장애로 CANCELED 로 닫힌 재청구는 끝난 시도로 보고 던닝으로 이어간다")
-    void expiredUnknownCharge_continuesDunning() {
+    @DisplayName("결제사가 취소로 답해 CANCELED 로 닫힌 재청구는 끝난 시도로 보고 던닝으로 이어간다")
+    void canceledUnknownCharge_continuesDunning() {
         Long userId = expiredSubscriber("outage@example.com");
         givenChargeTimesOut();
         recurringBillingService.runRecurringBilling();
-        paymentCommandService.expireUnpaidPending(rebillPayment(userId), LocalDateTime.now()); // 24시간 뒤 대사가 닫는다
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.CANCELLED, BASIC_PRICE);
+        createdMinutesAgo(rebillPayment(userId), 6);
+        paymentReconciliationService.reconcilePendingPayments();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("CANCELED");
 
         recurringBillingService.runRecurringBilling();
 
@@ -1432,10 +1444,7 @@ class SubscriptionSettlementTest {
 
     /** 이용 기간이 남은 채 청구일이 와서 재청구했지만 결제사 응답을 받지 못했다 */
     private void pendingRebill(Long userId) {
-        jdbcTemplate.update(
-                "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
-                LocalDateTime.now().minusMinutes(1),
-                userId);
+        billingDue(userId);
         givenChargeTimesOut();
         recurringBillingService.runRecurringBilling();
         assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
@@ -1558,6 +1567,192 @@ class SubscriptionSettlementTest {
         assertThat(latest.get("cancel_at_period_end")).isEqualTo(false);
     }
 
+    // ===== 갱신 청구를 기다리는 유예 시간 =====
+
+    @Test
+    @DisplayName("자동갱신 구독은 종료 시각이 지나도 24시간 동안 이용 자격과 플랜이 유지된다")
+    void renewingSubscriptionKeepsAccessForGracePeriod() {
+        Long userId = subscriber("grace@example.com", premium);
+        endedMinutesAgo(userId, 24 * 60 - 5);
+
+        assertThat(membershipEligibilityService.isMember(userId)).isTrue();
+        assertThat(membershipEligibilityService.concurrentStreams(userId)).isEqualTo(4);
+        assertThat(membershipReadService.getMyMembership(userId).status).isEqualTo(MembershipSubscriptionStatus.ACTIVE);
+
+        endedMinutesAgo(userId, 24 * 60 + 5);
+
+        assertThat(membershipEligibilityService.isMember(userId)).isFalse();
+        assertThat(membershipReadService.getMyMembership(userId).status)
+                .isEqualTo(MembershipSubscriptionStatus.EXPIRED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"cancel_at_period_end = true, auto_renew = false", "status = 'PAST_DUE'"})
+    @DisplayName("해지를 예약했거나 결제가 거절된 구독에는 유예 시간이 없다")
+    void endedSubscriptionHasNoGracePeriod(String state) {
+        Long userId = subscriber("no-grace@example.com");
+        endedMinutesAgo(userId, 5);
+        jdbcTemplate.update("UPDATE subscriptions SET " + state + " WHERE user_id = ?", userId);
+
+        assertThat(membershipEligibilityService.isMember(userId)).isFalse();
+        assertThat(membershipReadService.getMyMembership(userId).status)
+                .isNotEqualTo(MembershipSubscriptionStatus.ACTIVE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {5, 25 * 60})
+    @DisplayName("종료 시각이 지난 자동갱신 구독을 해지하면 해지 예약이 남고 다음 배치가 청구하지 않는다")
+    void cancelAfterPeriodEnd_stopsCharge(int minutesAfterEnd) {
+        Long userId = subscriber("grace-cancel@example.com");
+        endedMinutesAgo(userId, minutesAfterEnd);
+
+        membershipCommandService.cancel(userId, null);
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).isZero();
+        assertThat(subscription(userId).get("auto_renew")).isEqualTo(false);
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
+        assertThat(membershipEligibilityService.isMember(userId)).isFalse();
+    }
+
+    @Test
+    @DisplayName("청구가 나간 뒤 해지하면 낸 한 달은 이용하고 그다음부터 청구하지 않는다")
+    void cancelDuringCharge_keepsPaidMonth() {
+        Long userId = expiredSubscriber("cancel-during-charge@example.com");
+        endedMinutesAgo(userId, 5);
+        givenCharge(() -> membershipCommandService.cancel(userId, null));
+
+        recurringBillingService.runRecurringBilling();
+
+        assertRenewedExactlyOnce(userId);
+        assertThat(membershipEligibilityService.isMember(userId)).isTrue();
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
+        endedMinutesAgo(userId, 5);
+        recurringBillingService.runRecurringBilling();
+        assertThat(charges.get()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("결과를 모르는 청구가 있을 때 해지하면, 승인된 청구는 한 달로 반영되고 나가지 않은 청구는 다시 하지 않는다")
+    void cancelWhileChargeIsUnknown(boolean approved) {
+        Long userId = subscriber("cancel-unknown@example.com");
+        endedMinutesAgo(userId, 5);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long rebill = rebillPayment(userId);
+
+        membershipCommandService.cancel(userId, null);
+        if (approved) {
+            givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, BASIC_PRICE);
+        } else {
+            givenNoGatewayRecord();
+        }
+        createdMinutesAgo(rebill, 6);
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).isEqualTo(1);
+        assertThat(membershipEligibilityService.isMember(userId)).isEqualTo(approved);
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
+        if (approved) {
+            assertRenewedExactlyOnce(userId);
+        }
+    }
+
+    @Test
+    @DisplayName("유예 중에는 새 결제창을 열지 않는다 - 배치의 청구와 겹쳐 두 번 낼 수 있다")
+    void checkoutDuringGracePeriod_isRejected() {
+        Long userId = subscriber("grace-checkout@example.com");
+        endedMinutesAgo(userId, 5);
+        PaymentCheckoutCreateRequestDto request = new PaymentCheckoutCreateRequestDto();
+        request.planCode = basic;
+        request.idempotencyKey = KEY_1;
+
+        assertThat(catchThrowable(() -> paymentCommandService.checkout(userId, request)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("미리 연 결제창을 유예 중에 결제하면 지금부터 한 달이 되고, 나가지 않은 청구를 정리해도 다시 청구하지 않는다")
+    void paymentDuringGracePeriod_isNotChargedAgain(boolean samePlan) {
+        Long userId = subscriber("grace-pay@example.com");
+        endedMinutesAgo(userId, 5);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Long rebill = rebillPayment(userId);
+
+        confirmCheckout(ConfirmPath.CLIENT, userId, openCheckout(userId, samePlan ? basic : premium));
+        createdMinutesAgo(rebill, 6);
+        givenNoGatewayRecord();
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).as("결제 전에 나간 청구 한 번뿐").isEqualTo(1);
+        assertThat(subscriptionRows(userId)).isEqualTo(1);
+        assertThat(planCode(userId)).isEqualTo(samePlan ? basic : premium);
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    // ===== 결제사에 닿지 않은 재청구 =====
+
+    @ParameterizedTest
+    @ValueSource(ints = {30, 25 * 60})
+    @DisplayName("청구 요청이 결제사에 닿지 않았으면 결제사가 돌아온 뒤 대사와 배치 한 번으로 갱신되고 그동안 이용이 끊기지 않는다")
+    void outageAtRenewal_recoversOnNextSweep(int outageMinutes) {
+        Long userId = subscriber("outage-renewal@example.com");
+        endedMinutesAgo(userId, 5);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        assertThat(membershipEligibilityService.isMember(userId))
+                .as("장애 중 이용 자격")
+                .isTrue();
+
+        givenCharge(() -> {});
+        givenNoGatewayRecord();
+        createdMinutesAgo(rebillPayment(userId), outageMinutes);
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(charges.get()).as("장애 때 한 번, 복구 뒤 한 번").isEqualTo(2);
+        assertRenewedExactlyOnce(userId);
+        assertThat(subscription(userId).get("retry_count")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("연체 재시도가 결제사에 닿지 않았으면 3일 뒤가 아니라 다음 배치가 같은 시도로 다시 청구한다")
+    void outageAtRetry_recoversOnNextSweep() {
+        Long userId = expiredSubscriber("outage-retry@example.com");
+        Long subscriptionId = (Long) subscription(userId).get("id");
+        recurringBillingService.finishCharge(
+                subscriptionId,
+                RecurringBillingService.ChargeOutcome.declined("CARD_DECLINED", "카드 거절"),
+                LocalDateTime.now());
+        givenChargeTimesOut();
+        recurringBillingService.retryBilling(subscriptionId, 1);
+        String firstOrder = sessionId(rebillPayment(userId));
+
+        givenCharge(() -> {});
+        givenNoGatewayRecord();
+        createdMinutesAgo(rebillPayment(userId), 6);
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(sessionId(rebillPayment(userId))).isEqualTo(firstOrder);
+        assertRenewedExactlyOnce(userId);
+    }
+
+    /** 이용 기간이 남은 채 청구일이 왔다 */
+    private void billingDue(Long userId) {
+        jdbcTemplate.update(
+                "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMinutes(1),
+                userId);
+    }
+
     // ===== 픽스처와 측정 =====
 
     /** 기본 플랜을 구독했고 방금 만료돼 다음 배치의 청구 대상이 된 사용자 */
@@ -1576,6 +1771,17 @@ class SubscriptionSettlementTest {
                        next_billing_at = next_billing_at - interval '1 month' - interval '1 day'
                  WHERE user_id = ?
                 """,
+                userId);
+    }
+
+    /** 종료 시각과 다음 청구일이 minutes 분 전인 상태 */
+    private void endedMinutesAgo(Long userId, int minutes) {
+        LocalDateTime end = LocalDateTime.now().minusMinutes(minutes);
+        jdbcTemplate.update(
+                "UPDATE subscriptions SET start_at = ?, end_at = ?, next_billing_at = ? WHERE user_id = ?",
+                end.minusMonths(1),
+                end,
+                end,
                 userId);
     }
 
@@ -1838,6 +2044,11 @@ class SubscriptionSettlementTest {
                 })
                 .given(paymentGateway)
                 .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
+    }
+
+    /** 결제사가 그 주문번호의 결제 기록이 없다고 답한다 */
+    private void givenNoGatewayRecord() {
+        given(paymentGateway.findPaymentBySessionId(any())).willReturn(new PaymentGateway.ReconcileResult());
     }
 
     private void givenChargeTimesOut() {

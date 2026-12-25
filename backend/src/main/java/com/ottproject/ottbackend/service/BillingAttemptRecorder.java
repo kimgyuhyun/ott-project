@@ -24,7 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
  *   1) 중복 차단: 같은 시도는 같은 merchant_uid 라서 유니크 제약이 두 번째 삽입을 떨어뜨린다.
  *      이게 이중 청구를 막는 1차 방어선이다(비관적 락은 우리 DB 안의 동시성만 막는다).
  *   2) 회수 지점: 호출이 타임아웃 나거나 프로세스가 중간에 죽어도 PENDING 이 남아,
- *      PaymentReconciliationService 가 merchant_uid 로 아임포트에 역조회해 확정/실패로 정리한다.
+ *      PaymentReconciliationService 가 merchant_uid 로 아임포트에 역조회해 확정/실패로 정리한다. 아임포트에 기록이 없으면
+ *      청구된 적이 없으므로 행을 지우고, 다음 배치가 같은 merchant_uid 로 다시 청구한다.
  *      이전에는 청구 성공 후에야 Payment 를 만들어서, 실패하면 대사가 주울 대상 자체가 없었다.
  *
  * REQUIRES_NEW 인 이유
@@ -75,9 +76,8 @@ public class BillingAttemptRecorder {
      *   2) FAILED: 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊긴 것이다(롤링 배포 중 재배달 등).
      *      → 다음 결제수단으로 이어가야 한다. 여기서 같이 중단하면 폴백이 영원히 1번 수단에서 막혀
      *      스윕이 몇 번을 돌아도 같은 지점에서 멈추고 구독이 고착된다.
-     *   3) CANCELED: 응답을 받지 못한 시도를 대사가 결제사에 확인해 "결제 기록 없음"으로 닫은 것이다.
-     *      승인되지 않았음이 확인됐으므로 2)와 같이 이어간다. 여기서 중단하면 결제사 장애를 한 번 겪은 구독은
-     *      같은 merchant_uid 에서 매번 멈춰 다시는 청구되지 않는다.
+     *   3) CANCELED: 결제사가 그 결제를 취소로 답한 것이다. 낸 돈이 없으므로 2)와 같이 이어간다. 여기서 중단하면
+     *      구독이 같은 merchant_uid 에서 매번 멈춰 다시는 청구되지 않는다.
      *
      * - 별도 트랜잭션인 이유: 삽입이 제약 위반으로 실패하면 그 트랜잭션은 이미 abort 상태라
      *   같은 트랜잭션에서 이어서 조회하면 "current transaction is aborted" 가 난다.

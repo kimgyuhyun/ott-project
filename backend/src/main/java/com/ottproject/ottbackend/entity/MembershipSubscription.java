@@ -3,6 +3,7 @@ package com.ottproject.ottbackend.entity;
 import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PlanChangeType;
 import jakarta.persistence.*;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import lombok.*;
 
@@ -30,6 +31,12 @@ import lombok.*;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class MembershipSubscription { // 멤버쉽 구독
+    /**
+     * 갱신 청구를 기다리는 유예 시간. 청구는 종료 시각이 지난 뒤 배치가 하므로, 그때까지와 결제사 장애로 청구가 늦어지는
+     * 동안 이용을 끊지 않는다. ACTIVE + 자동갱신 + 해지 예약 없음인 구독에만 준다(카드가 거절되면 PAST_DUE 가 되어 끝난다).
+     */
+    public static final Duration RENEWAL_GRACE = Duration.ofHours(24);
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id; // PK

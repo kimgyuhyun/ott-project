@@ -1411,6 +1411,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * - 이중 확인(클라 확정/웹훅)이 모두 실패한 희귀 케이스까지 복구하는 최후 방어선.
      * - PENDING은 imp_uid가 없으므로 merchant_uid로 역조회한다.
      * - paid면 확정/지급(공통 로직 수렴), failed/cancelled면 상태 전이, 아직 미결이면 건너뜀.
+     * - 결제사에 기록이 없는 재청구는 결제창 이탈이 아니라 요청이 닿지 않은 것이므로, 기록을 지워 다시 청구하게 한다.
      * @return 정리 결과(ReconcileOutcome)
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED) // 아임포트 역조회가 트랜잭션 안에 들어가지 않게 한다
@@ -1424,6 +1425,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (r.lookupFailed) {
             log.warn("대사 판정 불가(결제사 조회 실패) - paymentId: {}", paymentId);
             return ReconcileOutcome.INCONCLUSIVE; // 기록이 없는 게 아니라 모른다. 정상 미결로 두면 경보에서 빠진다
+        }
+        if (!r.found && RebillMerchantUid.isRebill(target.merchantUid())) {
+            return recurringBillingService.discardUnsentCharge(paymentId, LocalDateTime.now());
         }
         if (!r.found || r.status == null) {
             return ReconcileOutcome.UNSETTLED; // 결제 시도 기록 없음(prepare만) → 유지
@@ -1477,7 +1481,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * - ready 를 닫아도 되는 이유: 결제창은 카드(pay_method card)만 써서 입금을 기다리는 가상계좌가 없다.
      *   닫힌 뒤 성공이 늦게 확정되더라도 markSucceededAndProvision 은 CANCELED 를 막지 않으므로 결제한 사용자는 지급받는다.
      * - 재청구의 ready 는 닫지 않는다. 결제창 없이 서버가 요청한 결제라 이탈이 아니고, 닫으면 다음 시도가 새
-     *   merchant_uid 로 나가 이중 청구가 될 수 있다.
+     *   merchant_uid 로 나가 이중 청구가 될 수 있다. 결제사에 기록이 없는 재청구는 reconcilePending 과 같이 지운다.
      * - 기간을 넘긴 차액 결제는 결제사에 기록이 있으면 사람이 본다. 그사이 구독이 갱신됐을 수 있어, 지금 플랜을 올리면
      *   낸 차액과 맞지 않는 기간에 적용된다.
      *
@@ -1497,6 +1501,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         if (r.status == PaymentGateway.ReconcileStatus.READY && RebillMerchantUid.isRebill(target.merchantUid())) {
             log.warn("대사 판정 불가(기간 초과 재청구가 결제사에서 ready) - paymentId: {}", paymentId);
             return ReconcileOutcome.INCONCLUSIVE;
+        }
+        if (!r.found && RebillMerchantUid.isRebill(target.merchantUid())) {
+            return recurringBillingService.discardUnsentCharge(paymentId, LocalDateTime.now());
         }
         if (!r.found || r.status == PaymentGateway.ReconcileStatus.READY) {
             return self.expireUnpaidPending(paymentId, LocalDateTime.now());
