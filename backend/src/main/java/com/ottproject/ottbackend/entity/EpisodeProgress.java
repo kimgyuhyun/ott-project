@@ -54,6 +54,10 @@ public class EpisodeProgress { // 시청 진행률
     @Column(nullable = false) // 수정 시각
     private LocalDateTime updatedAt; // 갱신 시각
 
+    // 처음으로 90% 이상 본 시각. 되감아도 지워지지 않는다. 값은 진행률 upsert(PlayerProgressQueryMapper.xml)가 채운다
+    @Column
+    private LocalDateTime completedAt; // 완료 시각(완료한 적 없으면 null)
+
     // 최근본 목록에서 숨김 여부
     @Column(nullable = false) // 숨김 여부
     private Boolean hiddenInRecent = false; // 최근본 목록 숨김 (기본값: false)

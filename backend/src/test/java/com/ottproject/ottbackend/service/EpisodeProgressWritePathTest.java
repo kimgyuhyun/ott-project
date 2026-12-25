@@ -12,6 +12,7 @@ import com.ottproject.ottbackend.entity.EntityTestFixtures;
 import com.ottproject.ottbackend.entity.Episode;
 import com.ottproject.ottbackend.entity.User;
 import com.ottproject.ottbackend.enums.AnimeStatus;
+import com.ottproject.ottbackend.mybatis.BingeWatchMapper;
 import com.ottproject.ottbackend.mybatis.EpisodeMapper;
 import com.ottproject.ottbackend.mybatis.PlayerProgressQueryMapper;
 import com.ottproject.ottbackend.mybatis.PlayerQueryMapper;
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -127,6 +130,9 @@ class EpisodeProgressWritePathTest {
 
     @Autowired
     private PlayerProgressQueryMapper progressQueryMapper;
+
+    @Autowired
+    private BingeWatchMapper bingeWatchMapper;
 
     @Autowired
     private PlayerService playerService;
@@ -280,6 +286,68 @@ class EpisodeProgressWritePathTest {
             Map<String, Object> row = progressRow(episodeId);
             assertThat(row).containsEntry("position_sec", 900);
             assertThat(row).containsEntry("updated_at", Timestamp.valueOf(LATER)); // 시각도 되돌아가면 안 된다
+        }
+    }
+
+    /** 정주행 목록은 지금 위치가 아니라 다 본 적이 있는지로 정한다. */
+    @Nested
+    @DisplayName("다 본 회차의 완료 기록")
+    class Completion {
+
+        @BeforeEach
+        void completedAnimeWithTwoEpisodes() {
+            jdbc.update("update anime set is_completed = true, total_episodes = 2 where id = ?", animeId);
+        }
+
+        private void watchBoth(int positionSec) {
+            progressQueryMapper.upsertProgressBatch(List.of(
+                    bufferedRow(episodeId, positionSec, EARLIER), bufferedRow(otherEpisodeId, positionSec, EARLIER)));
+        }
+
+        @Test
+        @DisplayName("모든 회차를 90% 이상 봐야 정주행 목록에 나온다")
+        void listsOnlyFinishedAnime() {
+            watchBoth(1259);
+            assertThat(bingeWatchMapper.findBingeWatchedAnimes(userId)).isEmpty();
+
+            progressQueryMapper.upsertProgressBatch(
+                    List.of(bufferedRow(episodeId, 1260, LATER), bufferedRow(otherEpisodeId, 1400, LATER)));
+            assertThat(bingeWatchMapper.findBingeWatchedAnimes(userId)).hasSize(1);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("정주행한 작품의 한 화를 다시 틀어도 목록에 남고 정주행한 시각도 그대로다")
+        void rewatchingKeepsBinge(boolean buffered) {
+            watchBoth(1400);
+
+            if (buffered) {
+                progressQueryMapper.upsertProgressBatch(List.of(bufferedRow(episodeId, 5, LATER)));
+            } else {
+                playerService.saveProgress(userId, episodeId, 5, null);
+            }
+
+            assertThat(progressRow(episodeId)).containsEntry("position_sec", 5); // 이어보기는 지금 위치를 쓴다
+            assertThat(bingeWatchMapper.findBingeWatchedAnimes(userId))
+                    .singleElement()
+                    .satisfies(binge -> assertThat(binge.getCompletedAt()).isEqualTo(EARLIER));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("완료 기록 없이 끝까지 본 채로 저장된 행도 목록에 나오고, 다시 틀면 그때 완료 기록이 남는다")
+        void rowsWithoutCompletionAreKept(boolean buffered) {
+            watchBoth(1400);
+            jdbc.update("update episode_progress set completed_at = null");
+            assertThat(bingeWatchMapper.findBingeWatchedAnimes(userId)).hasSize(1);
+
+            if (buffered) {
+                progressQueryMapper.upsertProgressBatch(List.of(bufferedRow(episodeId, 5, LATER)));
+            } else {
+                playerService.saveProgress(userId, episodeId, 5, null);
+            }
+
+            assertThat(bingeWatchMapper.findBingeWatchedAnimes(userId)).hasSize(1);
         }
     }
 

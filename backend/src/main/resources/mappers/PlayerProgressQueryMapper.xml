@@ -12,16 +12,25 @@
 		  and e.episode_number &gt;= 4 <!-- 4화 이상(1~3 무료 제외)만 유상 시청으로 간주 -->
 	</select> <!-- select 끝 -->
 
+	<!-- 이미 있는 행의 완료 시각: 한 번 채워지면 바꾸지 않는다. 비어 있어도 덮어쓰기 전 위치가 90% 이상이면 그때 완료한 것이다 -->
+	<sql id="storedCompletedAt">
+		episode_progress.completed_at,
+		case when episode_progress.duration_sec &gt; 0 and episode_progress.position_sec &gt;= episode_progress.duration_sec * 0.9
+			then episode_progress.updated_at end
+	</sql>
+
 	<!-- 진행률 버퍼 배치 반영: 한 문장으로 여러 행을 upsert 한다 --> <!-- 비즈니스 요약 주석 -->
 	<insert id="upsertProgressBatch"> <!-- 파라미터: rows(List&lt;EpisodeProgressFlushDto&gt;) -->
-		insert into episode_progress (user_id, episode_id, position_sec, duration_sec, updated_at, hidden_in_recent) <!-- 숨김 여부는 신규 행 기본값 false -->
+		insert into episode_progress (user_id, episode_id, position_sec, duration_sec, updated_at, completed_at, hidden_in_recent) <!-- 숨김 여부는 신규 행 기본값 false -->
 		values
 		<foreach collection="rows" item="r" separator=","> <!-- 버퍼에서 꺼낸 행들을 values 목록으로 펼침 -->
-			(#{r.userId}, #{r.episodeId}, #{r.positionSec}, #{r.durationSec}, #{r.updatedAt}, false)
+			(#{r.userId}, #{r.episodeId}, #{r.positionSec}, #{r.durationSec}, #{r.updatedAt},
+				case when #{r.durationSec} &gt; 0 and #{r.positionSec} &gt;= #{r.durationSec} * 0.9 then #{r.updatedAt} end, false)
 		</foreach>
 		on conflict (user_id, episode_id) do update set <!-- 유니크 제약(user_id, episode_id) 기준 갱신 -->
 			position_sec = excluded.position_sec,
 			duration_sec = excluded.duration_sec,
+			completed_at = coalesce(<include refid="storedCompletedAt"/>, excluded.completed_at),
 			hidden_in_recent = case when excluded.updated_at &gt; episode_progress.updated_at then false else episode_progress.hidden_in_recent end, <!-- 숨긴 뒤에 다시 보면 최근본 목록에 돌아온다 -->
 			updated_at = excluded.updated_at
 		where episode_progress.updated_at &lt;= excluded.updated_at <!-- DB 값이 더 최신이면 덮어쓰지 않음(지연 반영분 역주행 방지) -->
@@ -29,18 +38,26 @@
 
 	<!-- 값이 불완전한 진행률 한 건 반영: 빠진 값은 기존 행에서 가져와 한 문장으로 병합한다 --> <!-- 비즈니스 요약 주석 -->
 	<insert id="mergeProgress"> <!-- 파라미터: userId, episodeId, positionSec(null 가능), durationSec(null 가능), updatedAt -->
-		insert into episode_progress (user_id, episode_id, position_sec, duration_sec, updated_at, hidden_in_recent)
+		insert into episode_progress (user_id, episode_id, position_sec, duration_sec, updated_at, completed_at, hidden_in_recent)
 		values (
 			#{userId}, #{episodeId},
 			least(coalesce(#{positionSec,jdbcType=INTEGER}, 0), coalesce(#{durationSec,jdbcType=INTEGER}, 0)), <!-- 새 행의 길이 기본값은 0 이라 위치도 0 이 된다(기존 동작) -->
 			coalesce(#{durationSec,jdbcType=INTEGER}, 0),
-			#{updatedAt}, false
+			#{updatedAt},
+			case when #{durationSec,jdbcType=INTEGER} &gt; 0 and #{positionSec,jdbcType=INTEGER} &gt;= #{durationSec,jdbcType=INTEGER} * 0.9
+				then #{updatedAt} end,
+			false
 		)
 		on conflict (user_id, episode_id) do update set <!-- 기존 행이면 넘어온 값만 덮고 나머지는 유지 -->
 			position_sec = least(
 				coalesce(#{positionSec,jdbcType=INTEGER}, episode_progress.position_sec),
 				coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec)), <!-- 위치가 길이를 넘지 않도록 보정 -->
 			duration_sec = coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec),
+			completed_at = coalesce(<include refid="storedCompletedAt"/>,
+				case when coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec) &gt; 0
+						and coalesce(#{positionSec,jdbcType=INTEGER}, episode_progress.position_sec)
+							&gt;= coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec) * 0.9
+					then #{updatedAt} end),
 			hidden_in_recent = case when excluded.updated_at &gt; episode_progress.updated_at then false else episode_progress.hidden_in_recent end, <!-- 숨긴 뒤에 다시 보면 최근본 목록에 돌아온다 -->
 			updated_at = #{updatedAt}
 	</insert> <!-- insert 끝 -->
