@@ -127,8 +127,11 @@ function MyPageContent() {
   );
 
   // 멤버십 상태
-  const { userMembership, isLoading: isLoadingMembership } =
-    useMembershipData();
+  const {
+    userMembership,
+    isLoading: isLoadingMembership,
+    error: membershipError,
+  } = useMembershipData();
 
   // URL 파라미터 처리
   useEffect(() => {
@@ -753,6 +756,10 @@ function MyPageContent() {
                         멤버십 이용중입니다.
                       </h3>
                     </>
+                  ) : membershipError ? (
+                    <p className={styles.bannerText}>
+                      멤버십 정보를 불러오지 못했습니다.
+                    </p>
                   ) : (
                     <>
                       <h3 className={styles.bannerTitle}>멤버십 시작하기</h3>

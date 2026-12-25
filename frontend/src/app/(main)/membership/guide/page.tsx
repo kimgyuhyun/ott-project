@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/lib/AuthContext";
 import { useMembershipData } from "@/hooks/useMembershipData";
 import { getPlanBenefits, resumeMembership } from "@/lib/api/membership";
 import PlanChangeModal from "@/components/membership/PlanChangeModal";
@@ -18,6 +19,7 @@ export default function MembershipGuidePage() {
     error,
     reloadUserMembership,
   } = useMembershipData();
+  const { isAuthenticated } = useAuth();
 
   // 확장된 플랜 (화살표로 접었다 펼쳤다)
   const [expandedPlans, setExpandedPlans] = useState<string[]>([]);
@@ -387,7 +389,7 @@ export default function MembershipGuidePage() {
           {/* 요약 카드 or 로그인 유도 */}
           {!isLoading && userMembership && !isRefundedAndCancelled ? (
             summaryCard
-          ) : !isLoading && !isRefundedAndCancelled ? (
+          ) : !isLoading && !isAuthenticated ? (
             <div className={styles.loginCard}>
               <p className={styles.loginCardText}>
                 로그인 후 멤버십 상태를 확인할 수 있습니다.

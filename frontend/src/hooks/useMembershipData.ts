@@ -36,18 +36,19 @@ export function useMembershipData() {
         setMembershipPlans(plans);
 
         if (isInitialized && isAuthenticated === true && user) {
-          try {
-            const [membership, methods, history] = await Promise.all([
-              getUserMembership(),
-              getPaymentMethods(),
-              getPaymentHistory(),
-            ]);
-            setUserMembership(membership);
-            setPaymentMethods(methods);
-            setPaymentHistory(history);
-          } catch (e) {
-            // 401 등은 무시
+          // 하나가 실패해도 나머지는 쓴다. 멤버십을 못 읽은 것은 "멤버십 없음"과 다르므로 오류로 알린다.
+          const [membership, methods, history] = await Promise.allSettled([
+            getUserMembership(),
+            getPaymentMethods(),
+            getPaymentHistory(),
+          ]);
+          if (membership.status === "fulfilled") {
+            setUserMembership(membership.value);
+          } else {
+            setError("멤버십 정보를 불러올 수 없습니다.");
           }
+          if (methods.status === "fulfilled") setPaymentMethods(methods.value);
+          if (history.status === "fulfilled") setPaymentHistory(history.value);
         }
       } catch (e) {
         setError("멤버십 플랜을 불러올 수 없습니다.");
