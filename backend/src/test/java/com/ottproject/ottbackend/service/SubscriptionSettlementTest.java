@@ -1993,6 +1993,60 @@ class SubscriptionSettlementTest {
     }
 
     @Test
+    @DisplayName("갱신 청구가 거절돼 연체된 구독의 차액을 환불하면 되돌린 플랜의 요금으로 다시 청구한다")
+    void prorationRefundedWhilePastDue_retriesWithRevertedPlan() {
+        Long userId = subscriber("refund-past-due@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        pastDue(userId);
+        assertThat(prorationAmount(rebillPayment(userId))).as("거절된 청구").isEqualTo(PREMIUM_PRICE);
+
+        refundByUser(userId, proration);
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(subscription(userId).get("status")).isEqualTo("PAST_DUE");
+
+        givenCharge(() -> {});
+        recurringBillingService.retryBilling((Long) subscription(userId).get("id"), 1);
+        assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("연체 뒤 다시 시작한 청구의 결과를 모르면 차액을 환불해도 플랜을 유지한다")
+    void prorationRefundedAfterRetryStarted_keepsPlan() {
+        Long userId = subscriber("refund-past-due-pending@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        pastDue(userId);
+        givenChargeTimesOut();
+        recurringBillingService.retryBilling((Long) subscription(userId).get("id"), 1);
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("기간을 준 체크아웃 결제의 환불은 갱신을 기다리거나 연체된 구독을 바꾸지 않는다")
+    void checkoutRefundedAfterPeriodEnd_doesNotTouchSubscription(boolean declined) {
+        Long userId = subscriber("refund-checkout-ended@example.com");
+        Long checkout = checkoutPayment(userId, "SUCCEEDED");
+        if (declined) {
+            pastDue(userId);
+        } else {
+            endedMinutesAgo(userId, 5);
+        }
+        Map<String, Object> before = subscription(userId);
+
+        refund(RefundPath.CANCELED_WEBHOOK, checkout);
+
+        assertThat(paymentStatus(checkout)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @Test
     @DisplayName("갱신을 기다리는 동안 이미 시작한 재청구의 결과를 모르면 차액을 환불해도 플랜을 유지한다")
     void prorationRefundedAfterRenewalStarted_keepsPlan() {
         Long userId = subscriber("refund-in-grace-pending@example.com");
@@ -2100,6 +2154,19 @@ class SubscriptionSettlementTest {
         assertThat(planCode(userId)).isEqualTo(basic);
         assertThat(endAt(userId)).isEqualTo(paidUntil);
         assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+    }
+
+    /** 이용 기간이 끝나 갱신을 청구했지만 결제사가 거절했다 */
+    private void pastDue(Long userId) {
+        endedMinutesAgo(userId, 5);
+        willAnswer(inv -> {
+                    throw new PaymentGateway.ChargeException(
+                            PaymentGateway.FailureType.SOFT_DECLINE, "DECLINED", "한도 초과");
+                })
+                .given(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), any());
+        recurringBillingService.runRecurringBilling();
+        assertThat(subscription(userId).get("status")).as("재현 전제").isEqualTo("PAST_DUE");
     }
 
     /** 이용 기간이 남은 채 청구일이 왔다 */

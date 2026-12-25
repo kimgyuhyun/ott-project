@@ -184,14 +184,11 @@ public class MembershipSubscription { // 멤버쉽 구독
         return endAt != null ? endAt : nextBillingAt;
     }
 
-    /** 종료 시각이 지났지만 갱신 청구를 기다리는 유예 중인가(RENEWAL_GRACE). */
-    public boolean isAwaitingRenewal(LocalDateTime now) {
-        return status == MembershipSubscriptionStatus.ACTIVE
+    /** 앞으로 자동 청구될 구독인가. 연체돼 재시도를 기다리는 구독도 포함한다. */
+    public boolean isAutoBillable() {
+        return (status == MembershipSubscriptionStatus.ACTIVE || status == MembershipSubscriptionStatus.PAST_DUE)
                 && autoRenew
-                && !cancelAtPeriodEnd
-                && endAt != null
-                && endAt.isBefore(now)
-                && !endAt.isBefore(now.minus(RENEWAL_GRACE));
+                && !cancelAtPeriodEnd;
     }
 
     /**

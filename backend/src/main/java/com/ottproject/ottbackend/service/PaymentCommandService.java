@@ -976,7 +976,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
 
     /**
      * 이 결제가 반영된 구독을 잠그고 읽는다. 재청구는 merchant_uid 가 구독을 가리키고, 나머지는 현재 유효한 구독이다.
-     * 차액은 갱신을 기다리는 구독도 찾는다. 플랜을 되돌리지 않으면 곧 나갈 청구가 올린 플랜의 요금으로 나간다.
+     * 차액은 기간이 끝나 자동 청구를 기다리는 구독(갱신 전, 연체)도 찾는다. 플랜을 되돌리지 않으면 다음 청구가 올린 플랜의
+     * 요금으로 나간다. 기간을 준 결제는 이미 끝난 기간에서 뺄 것이 없어 찾지 않는다.
      */
     private Optional<MembershipSubscription> findSubscriptionPaidBy(Payment payment, LocalDateTime now) {
         Long billedSubscriptionId = RebillMerchantUid.subscriptionIdOf(payment.getProviderSessionId());
@@ -994,7 +995,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         }
         return subscriptionRepository
                 .findTopByUser_IdOrderByStartAtDesc(userId)
-                .filter(sub -> sub.isAwaitingRenewal(now));
+                .filter(MembershipSubscription::isAutoBillable);
     }
 
     private void deductRefundedPeriod(Payment payment, MembershipSubscription sub, LocalDateTime now) {

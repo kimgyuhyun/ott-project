@@ -31,7 +31,8 @@ import org.springframework.stereotype.Repository;
 public interface MembershipSubscriptionRepository extends JpaRepository<MembershipSubscription, Long> {
     // 이용 자격 판정용. 갱신 청구를 기다리는 구독(MembershipSubscription.RENEWAL_GRACE)도 유효하다.
     // 구독을 고치는 경로는 이 조회가 아니라 유예가 없는 findActiveEffectiveByUserForUpdate 를 쓴다: 이미 끝난 기간에는
-    // 차액이나 플랜 변경을 적용할 것이 없다. 차액 환불만 유예 중인 구독도 고친다: 플랜이 다음 청구 금액을 정한다.
+    // 차액이나 플랜 변경을 적용할 것이 없다. 차액 환불만 기간이 끝나 자동 청구를 기다리는 구독도 고친다: 플랜이 다음 청구
+    // 금액을 정한다.
     default Optional<MembershipSubscription> findActiveEffectiveByUser(
             Long userId, MembershipSubscriptionStatus status, LocalDateTime now) {
         return findActiveEffectiveOrRenewingByUser(
