@@ -261,7 +261,9 @@ class RefundAfterPlaybackTest {
         play(fourthEpisode);
         assertThat(status(this::refund)).as("재생 전에 낸 결제").isEqualTo(400);
 
-        jdbc.update("update subscriptions set end_at = ?", LocalDateTime.now().minusMinutes(1)); // 만료 뒤 다시 결제
+        jdbc.update( // 해지한 구독이 끝난 뒤 다시 결제
+                "update subscriptions set end_at = ?, auto_renew = false, cancel_at_period_end = true",
+                LocalDateTime.now().minusMinutes(1));
         paymentId = pay();
 
         assertThat(status(this::refund)).as("재생 뒤에 낸 결제").isEqualTo(200);
