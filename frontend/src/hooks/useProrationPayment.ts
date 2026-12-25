@@ -4,6 +4,11 @@ import {
   createProrationCheckout,
   processProrationPayment as completeProrationPayment,
 } from "@/lib/api/proration";
+import { checkPaymentStatus } from "@/lib/api/membership";
+import {
+  PRORATION_PENDING_MESSAGE,
+  resolveProrationOutcome,
+} from "@/lib/paymentConfirmation";
 import {
   loadPortOne,
   preferPortOnePopup,
@@ -31,6 +36,10 @@ interface ProrationPaymentRequest {
 
 interface ProrationPaymentResult {
   success: boolean;
+  /** 결제창은 끝났지만 서버 확정을 아직 확인하지 못했다(실패가 아니다) */
+  pending?: boolean;
+  /** 결제는 됐지만 플랜에 반영하지 않고 전액 환불한다 */
+  notApplied?: boolean;
   paymentId?: number;
   errorMessage?: string;
   redirectUrl?: string | null;
@@ -152,6 +161,7 @@ export const useProrationPayment = () => {
             pg,
             paymentService: request.paymentService,
           });
+          setPaymentState((prev) => ({ ...prev, status: "error", error }));
           resolve({
             success: false,
             errorMessage: error.message,
@@ -212,62 +222,57 @@ export const useProrationPayment = () => {
           });
 
           if (response.success) {
-            // 결제 성공 시: imp_uid로 서버가 아임포트 재검증 후 차액 결제 확정 + 플랜 즉시 변경(단일 호출)
-            // (과거: checkPaymentStatus로 SUCCEEDED를 먼저 요구했으나, 백엔드 complete는 PENDING을 요구해 서로 모순 → 항상 실패했음)
-            try {
-              if (!response.imp_uid) {
-                throw new Error("결제 식별자(imp_uid)가 없습니다.");
-              }
-              const result = await completeProrationPayment(
-                checkoutResponse.paymentId,
-                response.imp_uid,
-              );
-              if (!result.success) {
-                // 다른 탭에서 이미 올린 플랜이거나 구독이 끝났다. 구독은 그대로이고 이번 차액은 서버가 전액 환불한다.
-                const error = new PaymentError(
-                  PaymentErrorCode.PAYMENT_FAILED,
-                  result.errorMessage || "차액 결제에 실패했습니다.",
-                );
-                setPaymentState((prev) => ({
-                  ...prev,
-                  status: "error",
-                  error,
-                }));
-                resolve({ success: false, errorMessage: error.message });
-                return;
-              }
-              logPaymentEvent("Proration payment completed", {
-                paymentId: checkoutResponse.paymentId,
-                planChangeResult: result.planChangeResult,
-              });
+            // 결제창의 성공은 플랜이 올라갔다는 뜻이 아니다. 서버가 재검증하고 확정한 결과로만 안내한다.
+            // imp_uid 가 없어도 묻는다. 이미 처리된 결제면 서버가 결과를 준다.
+            const paymentId = checkoutResponse.paymentId;
+            const outcome = await resolveProrationOutcome(
+              () => completeProrationPayment(paymentId, response.imp_uid ?? ""),
+              async () => (await checkPaymentStatus(paymentId)).status,
+            );
+            logPaymentEvent("Proration confirm outcome", {
+              paymentId,
+              outcome,
+            });
 
-              setPaymentState((prev) => ({
-                ...prev,
-                status: "success",
-                paymentId: checkoutResponse.paymentId,
-              }));
-
-              resolve({
-                success: true,
-                paymentId: checkoutResponse.paymentId,
-                redirectUrl: checkoutResponse.redirectUrl,
-              });
-            } catch (completeError) {
-              logPaymentEvent("Proration payment completion failed", {
-                error: completeError,
-                paymentId: checkoutResponse.paymentId,
-              });
-              const error = new PaymentError(
-                PaymentErrorCode.STATUS_CHECK_FAILED,
-                "차액 결제 처리에 실패했습니다.",
-                completeError as Error,
-              );
-              setPaymentState((prev) => ({ ...prev, status: "error", error }));
+            if (outcome.status === "NOT_APPLIED") {
+              setPaymentState((prev) => ({ ...prev, status: "idle" }));
               resolve({
                 success: false,
-                errorMessage: error.message,
+                notApplied: true,
+                paymentId,
+                errorMessage: outcome.message,
               });
+              return;
             }
+            if (outcome.status === "PENDING") {
+              setPaymentState((prev) => ({ ...prev, status: "idle" }));
+              resolve({
+                success: false,
+                pending: true,
+                paymentId,
+                errorMessage: PRORATION_PENDING_MESSAGE,
+              });
+              return;
+            }
+            if (outcome.status === "FAILED") {
+              const error = new PaymentError(
+                PaymentErrorCode.PAYMENT_FAILED,
+                "차액 결제가 완료되지 않았습니다.",
+              );
+              setPaymentState((prev) => ({ ...prev, status: "error", error }));
+              resolve({ success: false, errorMessage: error.message });
+              return;
+            }
+            setPaymentState((prev) => ({
+              ...prev,
+              status: "success",
+              paymentId,
+            }));
+            resolve({
+              success: true,
+              paymentId,
+              redirectUrl: checkoutResponse.redirectUrl,
+            });
           } else {
             logPaymentEvent("Proration payment failed", {
               error_msg: response.error_msg,
@@ -328,15 +333,13 @@ export const useProrationPayment = () => {
         success: false,
         errorMessage: paymentError.message,
       };
-    } finally {
-      setPaymentState((prev) => ({ ...prev, status: "idle" }));
     }
+    // 로딩은 결제 콜백과 catch 에서 끝낸다. 여기서 끝내면 결제창이 떠 있는 동안 결제 버튼이 다시 눌린다.
   };
 
   const checkProrationPayment = async (paymentId: number): Promise<boolean> => {
     try {
       // 백엔드에서 결제 상태 확인
-      const { checkPaymentStatus } = await import("@/lib/api/membership");
       const status = await checkPaymentStatus(paymentId);
       logPaymentEvent("Proration payment status checked", {
         paymentId,

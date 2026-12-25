@@ -152,17 +152,6 @@ export default function MembershipGuidePage() {
     ];
   };
 
-  // 차액 계산 (간단한 예시)
-  const calculateProrationAmount = (
-    currentPlan: { monthlyPrice: number } | null,
-    targetPlan: { monthlyPrice: number } | null,
-  ) => {
-    if (!currentPlan || !targetPlan) return 0;
-    const priceDifference = targetPlan.monthlyPrice - currentPlan.monthlyPrice;
-    // 남은 기간에 대한 차액 계산 (간단히 월 가격의 50%로 가정)
-    return Math.floor(priceDifference * 0.5);
-  };
-
   // 멤버십 변경 처리
   const handlePlanChange = (plan: {
     id: string;
@@ -752,15 +741,12 @@ export default function MembershipGuidePage() {
       />
 
       {/* 차액 결제 모달 - 업그레이드 시 표시 */}
-      {showProrationPaymentModal && selectedPlan && planForUser && (
+      {selectedPlan && (
         <ProrationPaymentModal
           isOpen={showProrationPaymentModal}
           onClose={() => setShowProrationPaymentModal(false)}
           planInfo={{
             name: `${translatePlanName(selectedPlan.name)} 업그레이드`,
-            price: calculateProrationAmount(planForUser, {
-              monthlyPrice: selectedPlan.monthlyPrice || selectedPlan.price,
-            }).toLocaleString(),
             features: getPlanFeatures(selectedPlan),
             code: selectedPlan.code || "",
           }}
