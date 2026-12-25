@@ -11,6 +11,7 @@ import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,7 @@ import com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto;
 import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentCheckoutCreateRequestDto;
+import com.ottproject.ottbackend.dto.PaymentSucceededEventDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
 import com.ottproject.ottbackend.entity.MembershipPlan;
@@ -1966,6 +1968,58 @@ class SubscriptionSettlementTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(RebillApproval.class)
+    @DisplayName("자동 청구가 승인되면 어느 경로로 확정되든 영수증 이벤트가 한 번만 남고, 다른 메일은 보내지 않는다")
+    void rebillApproved_leavesOneReceipt(RebillApproval path) throws Exception {
+        Long userId = subscriber("rebill-receipt@example.com");
+        endedMinutesAgo(userId, 5);
+
+        approveRebill(path, userId, () -> {});
+        Long rebill = rebillPayment(userId);
+        webhook(rebill, PaymentStatus.SUCCEEDED); // 다른 경로의 승인 통지가 또 온다
+        createdMinutesAgo(rebill, 6);
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(receipts()).isEqualTo(1);
+        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT topic, payload FROM outbox_events");
+        assertThat(outbox.get("topic")).isEqualTo("payment.succeeded");
+        PaymentSucceededEventDto event = new ObjectMapper()
+                .findAndRegisterModules()
+                .readValue((String) outbox.get("payload"), PaymentSucceededEventDto.class);
+        assertThat(event.getEventId()).isNotBlank();
+        assertThat(event.getPaymentId()).isEqualTo(rebill);
+        assertThat(event.getUserId()).isEqualTo(userId);
+        assertThat(event.getPlanCode()).isEqualTo(basic);
+        assertThat(event.getAmount()).isEqualTo(BASIC_PRICE);
+        assertThat(event.getPaidAt()).isNotNull();
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    @DisplayName("영수증 이벤트를 남기지 못하면 재청구 확정도 되돌아가고, 대사가 확정과 이벤트를 함께 마무리한다")
+    void receiptFailure_rollsBackRebill() {
+        Long userId = subscriber("rebill-receipt-fail@example.com");
+        endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
+        beforeOutbox.set(() -> {
+            throw new IllegalStateException("이벤트 저장 실패");
+        });
+        try {
+            recurringBillingService.runRecurringBilling();
+        } finally {
+            beforeOutbox.set(() -> {});
+        }
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("PENDING");
+        assertThat(endAt(userId)).isEqualTo(ended);
+
+        approveUnknownRebill(RebillApproval.RECONCILIATION, userId);
+
+        assertRenewedExactlyOnce(userId, ended);
+        assertThat(receipts()).isEqualTo(1);
+    }
+
     /** 앞에서 환불을 부르지 못한 시도가 있으면 대사가 마무리한다 */
     private void settleRefundClaims() {
         staleRefundClaims();
@@ -2014,6 +2068,7 @@ class SubscriptionSettlementTest {
         settleRefundClaims();
 
         assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(checkout.get());
         assertThat(jdbcTemplate.queryForList(
                         "SELECT status FROM subscriptions WHERE user_id = ? ORDER BY id", String.class, userId))
                 .containsExactly("CANCELED", "ACTIVE");
@@ -2044,6 +2099,7 @@ class SubscriptionSettlementTest {
         settleRefundClaims();
 
         assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(checkout.get());
         assertThat(subscriptionRows(userId)).isEqualTo(1);
         assertThat(planCode(userId)).isEqualTo(samePlan ? basic : premium);
     }
@@ -2065,7 +2121,7 @@ class SubscriptionSettlementTest {
         Throwable second = catchThrowable(() -> confirmCheckout(path, userId, checkout));
 
         assertPaidOnce(userId, checkout, rebillPayment(userId), refunds);
-        assertThat(receipts()).isZero();
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(rebillPayment(userId));
         if (path == ConfirmPath.CLIENT) {
             assertRefundConflict(first);
             assertRefundConflict(second);
@@ -2085,6 +2141,26 @@ class SubscriptionSettlementTest {
                 LocalDateTime.now().minusMonths(1).minusDays(2),
                 userId);
         expire(userId);
+        Long first = openCheckout(userId, basic);
+        Long second = openCheckout(userId, basic);
+
+        confirmCheckout(ConfirmPath.CLIENT, userId, first);
+        confirmCheckout(ConfirmPath.CLIENT, userId, second);
+
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(2), within(1, ChronoUnit.MINUTES));
+    }
+
+    @Test
+    @DisplayName("지난달 청구가 유예 중에 늦게 승인됐어도, 그 기간이 끝난 직후 연 결제창 두 개를 모두 결제하면 환불하지 않고 두 달이 된다")
+    void endedLateRebillPeriod_doesNotRefundCheckout() {
+        Long userId = expiredSubscriber("late-last-month@example.com");
+        recurringBillingService.runRecurringBilling();
+        endedMinutesAgo(userId, 5);
+        jdbcTemplate.update(
+                "UPDATE payments SET paid_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMonths(1).plusMinutes(15), // 앞선 종료 시각에서 20분 뒤
+                userId);
         Long first = openCheckout(userId, basic);
         Long second = openCheckout(userId, basic);
 
@@ -2152,6 +2228,7 @@ class SubscriptionSettlementTest {
     void outageAtRenewal_recoversOnNextSweep(int outageMinutes) {
         Long userId = subscriber("outage-renewal@example.com");
         endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
         givenChargeTimesOut();
         recurringBillingService.runRecurringBilling();
         assertThat(membershipEligibilityService.isMember(userId))
@@ -2165,7 +2242,7 @@ class SubscriptionSettlementTest {
         recurringBillingService.runRecurringBilling();
 
         assertThat(charges.get()).as("장애 때 한 번, 복구 뒤 한 번").isEqualTo(2);
-        assertRenewedExactlyOnce(userId);
+        assertRenewedExactlyOnce(userId, ended);
         assertThat(subscription(userId).get("retry_count")).isEqualTo(0);
     }
 
@@ -2216,13 +2293,14 @@ class SubscriptionSettlementTest {
         Long proration = prorationCheckout(userId);
         completeProration(userId, proration, "imp_1");
         endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
 
         refundByUser(userId, proration);
         assertThat(planCode(userId)).isEqualTo(basic);
 
         recurringBillingService.runRecurringBilling();
         assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
-        assertRenewedExactlyOnce(userId);
+        assertRenewedExactlyOnce(userId, ended);
     }
 
     @Test
@@ -2642,6 +2720,11 @@ class SubscriptionSettlementTest {
         assertThat((String) response.get("errorMessage")).contains("전액 환불");
     }
 
+    /** 영수증 메일이 나가는 결제 */
+    private List<Long> receiptPayments() {
+        return jdbcTemplate.queryForList("SELECT aggregate_id::bigint FROM outbox_events", Long.class);
+    }
+
     /** 적재된 영수증 메일 수 */
     private Integer receipts() {
         return jdbcTemplate.queryForObject("SELECT count(*) FROM outbox_events", Integer.class);
@@ -2817,12 +2900,23 @@ class SubscriptionSettlementTest {
                 "SELECT max(end_at) FROM subscriptions WHERE user_id = ?", LocalDateTime.class, userId);
     }
 
+    /** 유예가 지났거나 연체·해지로 이용이 끊긴 뒤의 갱신: 지금부터 센다 */
     private void assertRenewedExactlyOnce(Long userId) {
-        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
-        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
-        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+        assertRebillApplied(userId);
         assertThat(endAt(userId))
                 .as("지금부터 1개월")
                 .isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    /** 유예 중의 갱신: 앞선 종료 시각에 이어진다 */
+    private void assertRenewedExactlyOnce(Long userId, LocalDateTime ended) {
+        assertRebillApplied(userId);
+        assertThat(endAt(userId)).as("앞선 종료 시각부터 1개월").isEqualTo(ended.plusMonths(1));
+    }
+
+    private void assertRebillApplied(Long userId) {
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
+        assertThat(subscriptionRows(userId)).as("구독 행 수").isEqualTo(1);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
     }
 }

@@ -16,6 +16,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.entity.MembershipPlan;
 import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Money;
@@ -28,6 +29,7 @@ import com.ottproject.ottbackend.enums.PaymentStatus;
 import com.ottproject.ottbackend.enums.PlanChangeType;
 import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
+import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
@@ -80,6 +82,12 @@ class RecurringBillingServiceTest {
 
     @Mock
     private UserRepository userRepository;
+
+    @Mock
+    private OutboxEventRepository outboxEventRepository;
+
+    @Spy
+    private ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Mock
     private PaymentGateway paymentGateway;
@@ -213,7 +221,7 @@ class RecurringBillingServiceTest {
     @Test
     @DisplayName("이미 복구된(ACTIVE) 구독은 재청구하지 않는다")
     void recoveredSubscriptionIsSkipped() {
-        sub.renewUntil(sub.getEndAt(), LocalDateTime.now()); // 다른 경로가 이미 복구시킴 → ACTIVE
+        sub.restartPeriod(1, LocalDateTime.now()); // 다른 경로가 이미 복구시킴 → ACTIVE
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
 
         service.retryBilling(SUB_ID, 1);

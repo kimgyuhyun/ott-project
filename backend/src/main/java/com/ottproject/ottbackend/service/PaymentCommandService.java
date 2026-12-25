@@ -998,7 +998,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
     private void deductRefundedPeriod(Payment payment, MembershipSubscription sub, LocalDateTime now) {
         LocalDateTime remainingEnd = sub.getEndAt() == null
                 ? null
-                : sub.getEndAt().minusMonths(payment.getMembershipPlan().getPeriodMonths());
+                : sub.endAtMovedBy(-payment.getMembershipPlan().getPeriodMonths());
         if (remainingEnd != null && remainingEnd.isAfter(now)) {
             sub.shortenTo(remainingEnd);
             log.info("환불로 구독 기간 차감 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
@@ -1309,24 +1309,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // - 3경로(클라 확정/웹훅/재조정 배치)가 모두 이 메서드로 수렴하고 상단 멱등 가드(SUCCEEDED면 return)가 있어 정확히 1회만 적재된다.
         // - 실제 카프카 발행은 OutboxPublisher(폴링)가 담당하므로, 브로커 장애가 결제 확정을 막지 않는다.
         try {
-            PaymentSucceededEventDto evt = new PaymentSucceededEventDto(
-                    UUID.randomUUID().toString(), // 이벤트 고유 식별자(컨슈머 멱등 키)
-                    payment.getId(),
-                    payment.getUser().getId(),
-                    payment.getMembershipPlan().getCode(),
-                    payment.getPrice() != null ? payment.getPrice().getAmount() : null,
-                    payment.getPaidAt());
-            OutboxEvent outbox = OutboxEvent.create(
-                    "Payment", // aggregateType
-                    String.valueOf(payment.getId()), // aggregateId
-                    "PaymentSucceeded", // eventType
-                    "payment.succeeded", // topic
-                    evt.getEventId(), // eventId
-                    objectMapper.writeValueAsString(evt), // payload(JSON)
-                    LocalDateTime.now() // 적재 시각
-                    );
+            OutboxEvent outbox = paymentSucceededEvent(payment, objectMapper);
             outboxEventRepository.save(outbox);
-            log.info("아웃박스 적재 완료 - eventId: {}, paymentId: {}", evt.getEventId(), payment.getId());
+            log.info("아웃박스 적재 완료 - eventId: {}, paymentId: {}", outbox.getEventId(), payment.getId());
         } catch (Exception e) {
             // 아웃박스 적재는 결제 확정과 원자적이어야 한다(부수효과 유실 방지). 실패 시 함께 롤백 → 웹훅/배치 경로에서 재적재된다.
             log.error(
@@ -1338,9 +1323,32 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         return true;
     }
 
+    /** 결제 성공 이벤트(영수증 메일 등). 결제를 확정하고 구독에 반영하는 트랜잭션에서 저장한다. 재청구 확정도 쓴다. */
+    static OutboxEvent paymentSucceededEvent(Payment payment, ObjectMapper objectMapper)
+            throws JsonProcessingException {
+        PaymentSucceededEventDto evt = new PaymentSucceededEventDto(
+                UUID.randomUUID().toString(), // 이벤트 고유 식별자(컨슈머 멱등 키)
+                payment.getId(),
+                payment.getUser().getId(),
+                payment.getMembershipPlan().getCode(),
+                payment.getPrice() != null ? payment.getPrice().getAmount() : null,
+                payment.getPaidAt());
+        return OutboxEvent.create(
+                "Payment", // aggregateType
+                String.valueOf(payment.getId()), // aggregateId
+                "PaymentSucceeded", // eventType
+                "payment.succeeded", // topic
+                evt.getEventId(), // eventId
+                objectMapper.writeValueAsString(evt), // payload(JSON)
+                LocalDateTime.now() // 적재 시각
+                );
+    }
+
     /**
      * 결제창을 연 뒤에 자동 청구가 승인돼, 이 결제가 사려던 기간을 이미 냈는가.
      * - 이용 중에는 결제창을 열 수 없다. 자동 청구로 낸 기간 안에 만든 결제라면, 만들 때는 그 청구의 결과를 몰랐던 것이다.
+     * - 유예 중에 승인된 재청구의 기간은 결제 시각이 아니라 그 전 종료 시각에 이어진다. 결제 시각부터 세면 기간이 끝난 뒤 연
+     *   결제창까지 이미 낸 것으로 보므로 유예 시간만큼 뺀다. 그만큼 일찍 끊어도, 이용 중에는 결제창을 열 수 없어 놓치지 않는다.
      * - 사용자 행을 먼저 잠근다. 재청구 확정(RecurringBillingService)도 같은 행을 잠가, 둘이 동시에 확정돼도 하나만 반영된다.
      */
     private boolean isAlreadyPaidByRebill(Payment payment) {
@@ -1355,6 +1363,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 .filter(paid -> RebillMerchantUid.isRebill(paid.getProviderSessionId()))
                 .filter(paid -> paid.getPaidAt()
                         .plusMonths(paid.getMembershipPlan().getPeriodMonths())
+                        .minus(MembershipSubscription.RENEWAL_GRACE)
                         .isAfter(payment.getCreatedAt()))
                 .anyMatch(paid -> !isUnapplied(paid.getId()));
     }

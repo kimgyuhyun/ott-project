@@ -1,5 +1,7 @@
 package com.ottproject.ottbackend.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.entity.MembershipSubscription;
 import com.ottproject.ottbackend.entity.Payment;
@@ -9,6 +11,7 @@ import com.ottproject.ottbackend.enums.PaymentStatus;
 import com.ottproject.ottbackend.mybatis.MembershipSubscriptionQueryMapper;
 import com.ottproject.ottbackend.repository.IdempotencyKeyRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
+import com.ottproject.ottbackend.repository.OutboxEventRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
@@ -64,6 +67,8 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     private final PaymentRepository paymentRepository; // 결제 리포지토리
     private final UserRepository userRepository; // 락 대기 상한 설정, 결제 확정 직렬화용 사용자 행 락
     private final IdempotencyKeyRepository idempotencyKeyRepository; // 구독에 반영하지 않은 재청구의 환불 시도 기록
+    private final OutboxEventRepository outboxEventRepository; // 결제 성공 이벤트(영수증 메일) 적재
+    private final ObjectMapper objectMapper; // 이벤트 페이로드 JSON 직렬화
     private final PaymentGateway paymentGateway; // 결제 게이트웨이 추상화
     private final MembershipNotificationService notificationService; // 알림 메일 서비스
     private final MembershipSubscriptionQueryMapper membershipSubscriptionQueryMapper; // MyBatis 구독 조회 매퍼
@@ -517,6 +522,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      * 함께 커밋한다.
      * - 환불 호출은 커밋 뒤에 한다. 웹훅과 대사는 PaymentCommandService 가 이어서 부르고, 배치가 확정한 결제는 환불 선점 대사가
      *   이어받는다.
+     * - 구독에 반영한 결제만 영수증 이벤트를 남긴다. 호출자가 모두 아직 확정되지 않은 결제를 잠그고 확정한 쪽이라 한 번만 남는다.
      */
     private void extendOrClaimRefund(MembershipSubscription sub, Payment payment, LocalDateTime now) {
         if (isPaidByAnotherPayment(sub, payment, now)) {
@@ -525,6 +531,16 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             return;
         }
         extendAfterSuccess(sub, now);
+        saveReceiptEvent(payment);
+    }
+
+    /** 이벤트를 남기지 못하면 확정과 연장도 함께 롤백한다. 결제가 PENDING 으로 남아 대사가 다시 마무리한다. */
+    private void saveReceiptEvent(Payment payment) {
+        try {
+            outboxEventRepository.save(PaymentCommandService.paymentSucceededEvent(payment, objectMapper));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("결제 성공 이벤트 직렬화 실패 - paymentId: " + payment.getId(), e);
+        }
     }
 
     /** 이 재청구가 나간 뒤 다른 결제가 이용 기간을 줬는가. 새 구독이 생겼거나, 같은 구독이 청구한 주기를 지나 갱신됐다. */
@@ -542,12 +558,20 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
 
     /**
      * 청구 성공 후 구독 연장/복구 (정상 경로와 웹훅·대사 확정 경로 공통)
+     * - 이용이 끊기지 않았으면 종료 시각에 이어 붙인다. 자동 청구는 종료 시각이 지난 뒤에 나가므로, 유예 중인 구독을 승인된
+     *   시각부터 세면 결제일이 매달 조금씩 밀리다가 자정과 말일을 넘는다.
+     * - 연체로 이용이 끊겼거나 유예가 지났으면 못 쓴 기간을 빼지 않도록 지금부터 센다.
      */
     private void extendAfterSuccess(MembershipSubscription sub, LocalDateTime now) {
         boolean renewalDisabled = !sub.isAutoRenew();
-        LocalDateTime start = sub.getEndAt() != null && sub.getEndAt().isAfter(now) ? sub.getEndAt() : now; // 연장 시작점 계산
-        LocalDateTime newEnd = start.plusMonths(sub.getMembershipPlan().getPeriodMonths()); // 새 종료 시각 계산
-        sub.renewUntil(newEnd, now); // 기간/청구일 갱신 + 상태 복구 + 던닝 기록 초기화
+        int months = sub.getMembershipPlan().getPeriodMonths();
+        boolean hasTimeLeft = sub.getEndAt() != null && sub.getEndAt().isAfter(now);
+        // 기간/청구일 갱신 + 상태 복구 + 던닝 기록 초기화
+        if (hasTimeLeft || sub.isInRenewalGrace(now)) {
+            sub.continuePeriod(months, now);
+        } else {
+            sub.restartPeriod(months, now);
+        }
         if (renewalDisabled) {
             sub.scheduleCancellationAtPeriodEnd();
         }
