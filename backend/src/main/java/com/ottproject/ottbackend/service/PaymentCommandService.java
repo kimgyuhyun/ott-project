@@ -1309,24 +1309,9 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         // - 3경로(클라 확정/웹훅/재조정 배치)가 모두 이 메서드로 수렴하고 상단 멱등 가드(SUCCEEDED면 return)가 있어 정확히 1회만 적재된다.
         // - 실제 카프카 발행은 OutboxPublisher(폴링)가 담당하므로, 브로커 장애가 결제 확정을 막지 않는다.
         try {
-            PaymentSucceededEventDto evt = new PaymentSucceededEventDto(
-                    UUID.randomUUID().toString(), // 이벤트 고유 식별자(컨슈머 멱등 키)
-                    payment.getId(),
-                    payment.getUser().getId(),
-                    payment.getMembershipPlan().getCode(),
-                    payment.getPrice() != null ? payment.getPrice().getAmount() : null,
-                    payment.getPaidAt());
-            OutboxEvent outbox = OutboxEvent.create(
-                    "Payment", // aggregateType
-                    String.valueOf(payment.getId()), // aggregateId
-                    "PaymentSucceeded", // eventType
-                    "payment.succeeded", // topic
-                    evt.getEventId(), // eventId
-                    objectMapper.writeValueAsString(evt), // payload(JSON)
-                    LocalDateTime.now() // 적재 시각
-                    );
+            OutboxEvent outbox = paymentSucceededEvent(payment, objectMapper);
             outboxEventRepository.save(outbox);
-            log.info("아웃박스 적재 완료 - eventId: {}, paymentId: {}", evt.getEventId(), payment.getId());
+            log.info("아웃박스 적재 완료 - eventId: {}, paymentId: {}", outbox.getEventId(), payment.getId());
         } catch (Exception e) {
             // 아웃박스 적재는 결제 확정과 원자적이어야 한다(부수효과 유실 방지). 실패 시 함께 롤백 → 웹훅/배치 경로에서 재적재된다.
             log.error(
@@ -1336,6 +1321,27 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패", e);
         }
         return true;
+    }
+
+    /** 결제 성공 이벤트(영수증 메일 등). 결제를 확정하고 구독에 반영하는 트랜잭션에서 저장한다. 재청구 확정도 쓴다. */
+    static OutboxEvent paymentSucceededEvent(Payment payment, ObjectMapper objectMapper)
+            throws JsonProcessingException {
+        PaymentSucceededEventDto evt = new PaymentSucceededEventDto(
+                UUID.randomUUID().toString(), // 이벤트 고유 식별자(컨슈머 멱등 키)
+                payment.getId(),
+                payment.getUser().getId(),
+                payment.getMembershipPlan().getCode(),
+                payment.getPrice() != null ? payment.getPrice().getAmount() : null,
+                payment.getPaidAt());
+        return OutboxEvent.create(
+                "Payment", // aggregateType
+                String.valueOf(payment.getId()), // aggregateId
+                "PaymentSucceeded", // eventType
+                "payment.succeeded", // topic
+                evt.getEventId(), // eventId
+                objectMapper.writeValueAsString(evt), // payload(JSON)
+                LocalDateTime.now() // 적재 시각
+                );
     }
 
     /**

@@ -11,6 +11,7 @@ import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,7 @@ import com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto;
 import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentCheckoutCreateRequestDto;
+import com.ottproject.ottbackend.dto.PaymentSucceededEventDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
 import com.ottproject.ottbackend.entity.MembershipPlan;
@@ -1966,6 +1968,58 @@ class SubscriptionSettlementTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(RebillApproval.class)
+    @DisplayName("자동 청구가 승인되면 어느 경로로 확정되든 영수증 이벤트가 한 번만 남고, 다른 메일은 보내지 않는다")
+    void rebillApproved_leavesOneReceipt(RebillApproval path) throws Exception {
+        Long userId = subscriber("rebill-receipt@example.com");
+        endedMinutesAgo(userId, 5);
+
+        approveRebill(path, userId, () -> {});
+        Long rebill = rebillPayment(userId);
+        webhook(rebill, PaymentStatus.SUCCEEDED); // 다른 경로의 승인 통지가 또 온다
+        createdMinutesAgo(rebill, 6);
+        paymentReconciliationService.reconcilePendingPayments();
+        recurringBillingService.runRecurringBilling();
+
+        assertThat(receipts()).isEqualTo(1);
+        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT topic, payload FROM outbox_events");
+        assertThat(outbox.get("topic")).isEqualTo("payment.succeeded");
+        PaymentSucceededEventDto event = new ObjectMapper()
+                .findAndRegisterModules()
+                .readValue((String) outbox.get("payload"), PaymentSucceededEventDto.class);
+        assertThat(event.getEventId()).isNotBlank();
+        assertThat(event.getPaymentId()).isEqualTo(rebill);
+        assertThat(event.getUserId()).isEqualTo(userId);
+        assertThat(event.getPlanCode()).isEqualTo(basic);
+        assertThat(event.getAmount()).isEqualTo(BASIC_PRICE);
+        assertThat(event.getPaidAt()).isNotNull();
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    @DisplayName("영수증 이벤트를 남기지 못하면 재청구 확정도 되돌아가고, 대사가 확정과 이벤트를 함께 마무리한다")
+    void receiptFailure_rollsBackRebill() {
+        Long userId = subscriber("rebill-receipt-fail@example.com");
+        endedMinutesAgo(userId, 5);
+        LocalDateTime ended = endAt(userId);
+        beforeOutbox.set(() -> {
+            throw new IllegalStateException("이벤트 저장 실패");
+        });
+        try {
+            recurringBillingService.runRecurringBilling();
+        } finally {
+            beforeOutbox.set(() -> {});
+        }
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("PENDING");
+        assertThat(endAt(userId)).isEqualTo(ended);
+
+        approveUnknownRebill(RebillApproval.RECONCILIATION, userId);
+
+        assertRenewedExactlyOnce(userId, ended);
+        assertThat(receipts()).isEqualTo(1);
+    }
+
     /** 앞에서 환불을 부르지 못한 시도가 있으면 대사가 마무리한다 */
     private void settleRefundClaims() {
         staleRefundClaims();
@@ -2014,6 +2068,7 @@ class SubscriptionSettlementTest {
         settleRefundClaims();
 
         assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(checkout.get());
         assertThat(jdbcTemplate.queryForList(
                         "SELECT status FROM subscriptions WHERE user_id = ? ORDER BY id", String.class, userId))
                 .containsExactly("CANCELED", "ACTIVE");
@@ -2044,6 +2099,7 @@ class SubscriptionSettlementTest {
         settleRefundClaims();
 
         assertPaidOnce(userId, rebillPayment(userId), checkout.get(), refunds);
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(checkout.get());
         assertThat(subscriptionRows(userId)).isEqualTo(1);
         assertThat(planCode(userId)).isEqualTo(samePlan ? basic : premium);
     }
@@ -2065,7 +2121,7 @@ class SubscriptionSettlementTest {
         Throwable second = catchThrowable(() -> confirmCheckout(path, userId, checkout));
 
         assertPaidOnce(userId, checkout, rebillPayment(userId), refunds);
-        assertThat(receipts()).isZero();
+        assertThat(receiptPayments()).as("영수증이 나가는 결제").containsExactly(rebillPayment(userId));
         if (path == ConfirmPath.CLIENT) {
             assertRefundConflict(first);
             assertRefundConflict(second);
@@ -2662,6 +2718,11 @@ class SubscriptionSettlementTest {
     private void assertRefundNotice(Map<String, Object> response, Long paymentId) {
         assertThat(response).containsEntry("success", false).containsEntry("paymentId", paymentId);
         assertThat((String) response.get("errorMessage")).contains("전액 환불");
+    }
+
+    /** 영수증 메일이 나가는 결제 */
+    private List<Long> receiptPayments() {
+        return jdbcTemplate.queryForList("SELECT aggregate_id::bigint FROM outbox_events", Long.class);
     }
 
     /** 적재된 영수증 메일 수 */
