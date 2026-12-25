@@ -95,6 +95,19 @@ class AnimeListFilterQueryTest {
     }
 
     @Test
+    @DisplayName("요일별 신작에는 방영이 끝난 작품이 나오지 않는다")
+    void weeklyExcludesFinishedAnime() {
+        jdbc.update("update anime set is_new = true, broadcast_day = '월', status = 'ONGOING', is_completed = false");
+        jdbc.update("update anime set status = 'COMPLETED', is_completed = true where id = ?", animeIds.get(0));
+        jdbc.update("update anime set is_completed = true where id = ?", animeIds.get(1)); // 운영자가 완결만 켠 작품
+        jdbc.update("update anime set status = 'COMPLETED' where id = ?", animeIds.get(2)); // 상태만 고친 작품
+
+        assertThat(animeQueryService.getWeeklyByDay("월", 20))
+                .extracting(AnimeListDto::getAniId)
+                .containsExactly(animeIds.get(3));
+    }
+
+    @Test
     @DisplayName("활동 통계의 댓글 수는 리뷰 댓글과 회차 댓글을 모두 센다")
     void countsBothCommentKinds() {
         Long userId = jdbc.queryForObject(
