@@ -36,6 +36,7 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -427,11 +428,12 @@ public class EmailAuthController {
     @Operation(summary = "비밀번호 변경", description = "세션 사용자 비밀번호 변경")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "변경 완료"),
-        @ApiResponse(responseCode = "400", description = "로그인 필요") // Swagger 문서에 표시할 내용들
+        @ApiResponse(responseCode = "400", description = "로그인 필요, 현재 비밀번호 불일치, 새 비밀번호 규칙 위반"), // Swagger 문서에 표시할 내용들
+        @ApiResponse(responseCode = "429", description = "비밀번호 확인 시도 초과")
     })
     @PutMapping("/settings/change-password") // PUT 요청을 처리하는 엔드포인트 /api/auth/settings/change-password
     public ResponseEntity<String> changePassword(
-            HttpSession session, @RequestBody ChangePasswordRequestDto requestDto) {
+            HttpSession session, @Valid @RequestBody ChangePasswordRequestDto requestDto, BindingResult bindingResult) {
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 changePassword 메서드는 ResponseEntity<String) 타입만 반환가능
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
@@ -444,6 +446,17 @@ public class EmailAuthController {
         if (userEmail == null) { // 만약 userEmail이 null이면 실행
             return ResponseEntity.badRequest().body("로그인이 필요합니다.");
         }
+        // 검증 실패를 예외로 넘기지 않고 여기서 받는다. 전역 처리기는 예외를 통째로 로그에 남기는데,
+        // 그 메시지에 거절된 값(새 비밀번호)이 들어 있다.
+        if (bindingResult.hasErrors()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, bindingResult.getAllErrors().get(0).getDefaultMessage());
+        }
+        // 로그인과 같은 횟수를 쓴다. 따로 세면 훔친 세션으로 비밀번호를 상한 없이 맞혀 볼 수 있다.
+        if (!loginAttemptService.tryAcquireAttempt(userEmail)) {
+            throw new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS, "비밀번호 확인 시도가 너무 많아 일시적으로 잠겼습니다. 잠시 후 다시 시도해주세요.");
+        }
         emailAuthService.changePassword(userEmail, requestDto.getCurrentPassword(), requestDto.getNewPassword());
         // emailAuthService에 changePassword 메서드에 userEmail, currentPassword, newPassword를 태워보냄
         // changePassword 메서드는 userEmail을 키로 사용해 해당 사용자를 찾고 비밀번호를 변경해서 저장함함
@@ -451,6 +464,7 @@ public class EmailAuthController {
         // 비밀번호 변경은 대개 탈취를 의심한 조치다. 다른 기기 세션이 살아 있으면 변경이 아무것도 막지 못하므로
         // 현재 세션만 남기고 끊는다(PLATFORM 4절). 변경이 실패하면 위에서 예외로 빠져 여기까지 오지 않는다.
         userSessionRegistry.revokeOthersKeepingCurrent(securityUtil.getCurrentUserIdOrNull(session), session.getId());
+        loginAttemptService.reset(userEmail); // 다른 세션을 끊은 뒤에 한다. 초기화가 실패해도 세션은 이미 끊겨 있다
         return ResponseEntity.ok("비밀번호가 성공적으로 변경되었습니다.");
         // 프론트에 응답을 보내줌
     }

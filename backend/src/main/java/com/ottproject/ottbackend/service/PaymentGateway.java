@@ -86,8 +86,10 @@ public interface PaymentGateway { // 게이트웨이 추상화 시작
      * 환불 여부 역조회
      * - 게이트웨이 호출이 예외로 끝나 결과를 모르는 선점을 대사 배치가 판정하는 데 쓴다.
      * - 이 프로젝트의 환불은 항상 전액이므로 부분환불을 구분하지 않는다.
+     * - providerPaymentId 로 조회되지 않는 결제가 있어 providerSessionId 를 함께 받는다. 세션 식별자로 찾은 기록은
+     *   providerPaymentId 가 같을 때만 판정에 쓴다.
      */
-    RefundStatus findRefundStatus(String providerPaymentId);
+    RefundStatus findRefundStatus(String providerPaymentId, String providerSessionId);
 
     /**
      * 저장된 결제수단(빌링키)로 자동 청구 수행
@@ -140,7 +142,7 @@ public interface PaymentGateway { // 게이트웨이 추상화 시작
      * - 아직 승인 전인 PENDING 결제는 providerPaymentId 가 없으므로 세션 식별자로 친다.
      * - 조회 실패와 "결제 시도 기록 없음"을 모두 found=false 로 돌려준다. 예외를 던지지 않는다.
      *   대사 배치가 건별로 돌기 때문에, 한 건의 조회 실패가 배치 전체를 멈추면 안 된다.
-     * - 환불 여부 판정에는 쓰지 않는다. 조회 실패를 "안 나감"으로 읽으면 이중 환불이 되므로
+     * - 환불 여부 판정에 이 결과를 그대로 쓰지 않는다. 조회 실패를 "안 나감"으로 읽으면 이중 환불이 되므로
      *   그쪽은 UNKNOWN 을 구분하는 findRefundStatus 를 쓴다.
      */
     ReconcileResult findPaymentBySessionId(String providerSessionId);

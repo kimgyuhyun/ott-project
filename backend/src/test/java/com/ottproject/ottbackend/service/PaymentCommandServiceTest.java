@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -32,6 +33,7 @@ import com.ottproject.ottbackend.repository.IdempotencyKeyRepository;
 import com.ottproject.ottbackend.repository.MembershipPlanRepository;
 import com.ottproject.ottbackend.repository.MembershipSubscriptionRepository;
 import com.ottproject.ottbackend.repository.OutboxEventRepository;
+import com.ottproject.ottbackend.repository.PaidPlaybackRepository;
 import com.ottproject.ottbackend.repository.PaymentMethodRepository;
 import com.ottproject.ottbackend.repository.PaymentRepository;
 import com.ottproject.ottbackend.repository.UserRepository;
@@ -87,6 +89,9 @@ class PaymentCommandServiceTest {
     private PlayerProgressReadService playerProgressReadService;
 
     @Mock
+    private PaidPlaybackRepository paidPlaybackRepository;
+
+    @Mock
     private MembershipSubscriptionRepository subscriptionRepository;
 
     @Mock
@@ -114,6 +119,7 @@ class PaymentCommandServiceTest {
         // 확정 경로는 단계마다 트랜잭션 경계를 만들려고 자기 자신을 프록시로 호출한다.
         // 단위 테스트에는 프록시가 없으므로 자기 참조를 직접 꽂아준다(트랜잭션은 어차피 no-op).
         ReflectionTestUtils.setField(service, "self", service);
+        lenient().when(membershipCommandService.subscribe(anyLong(), any())).thenReturn(true); // 구독에 반영됨
     }
 
     private User userWithId(long id) {
@@ -594,7 +600,7 @@ class PaymentCommandServiceTest {
 
         assertThatThrownBy(() -> service.refundIfEligible(1L, 1L))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("시청한 경우 환불이 불가");
+                .hasMessageContaining("4화 이상을 재생한 경우 환불이 불가");
         verifyNoInteractions(paymentGateway);
     }
 

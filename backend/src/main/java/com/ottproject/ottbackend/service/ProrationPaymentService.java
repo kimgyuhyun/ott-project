@@ -140,6 +140,7 @@ public class ProrationPaymentService {
     @Transactional
     public Map<String, Object> openProrationCheckout(
             Long userId, ProrationPaymentRequestDto request, String key, String fingerprint) {
+        String pg = getPgByPaymentService(request.getPaymentService()); // 400
         var existingKey = idempotencyKeyRepository.findByKeyValue(key);
         if (existingKey.isPresent()) { // 빠른 경로: 이미 끝난 키
             return replayResponse(existingKey.get(), userId, fingerprint);
@@ -197,16 +198,12 @@ public class ProrationPaymentService {
         payment.attachMetadata("{\"type\":\"proration\",\"currentPlanCode\":\""
                 + currentSubscription.getMembershipPlan().getCode()
                 + "\",\"targetPlanCode\":\""
-                + targetPlan.getCode() + "\",\"paymentService\":\""
-                + (request.getPaymentService() != null ? request.getPaymentService() : "kakaopay") + "\"}");
+                + targetPlan.getCode() + "\"}");
 
         paymentRepository.save(payment);
 
         // 사전 등록(prepare): 세션 식별자에 청구 금액을 고정(메인 결제와 동일한 검증 경로 확보)
         paymentGateway.prepare(providerSessionId, chargeAmount);
-
-        // PG 설정
-        String pg = getPgByPaymentService(request.getPaymentService());
 
         Map<String, Object> response = new HashMap<>();
         response.put("paymentId", payment.getId());
@@ -286,7 +283,7 @@ public class ProrationPaymentService {
         }
         boolean unapplied = idempotencyKeyRepository
                 .findByKeyValue(PaymentCommandService.refundIdempotencyKey(paymentId))
-                .filter(PaymentCommandService::isUnappliedProrationRefund)
+                .filter(PaymentCommandService::isUnappliedRefund)
                 .isPresent();
         if (unapplied) { // 환불이 끝나기 전에는 결제 상태가 SUCCEEDED 라, 상태보다 먼저 본다
             return unappliedResponse(paymentId, "구독에 반영하지 못한 차액이라 전액 환불됩니다.");
@@ -300,7 +297,7 @@ public class ProrationPaymentService {
         if (Boolean.FALSE.equals(response.get("success"))) {
             // 4단계: 낸 차액을 구독에 반영하지 못했다. 환불 시도는 3단계에서 커밋됐고, 호출은 트랜잭션 밖인 여기서 한다.
             try {
-                paymentCommandService.refundUnappliedProration(paymentId);
+                paymentCommandService.refundUnapplied(paymentId);
             } catch (Exception e) {
                 // 실패인지 결과를 모르는 것인지 여기서 가릴 수 없다. 커밋된 시도를 환불 선점 대사가 이어받아 마무리한다.
                 log.warn(
@@ -494,7 +491,7 @@ public class ProrationPaymentService {
 
     /** 결제 성공 기록과 환불 시도를 함께 커밋한다. 호출 전에 프로세스가 죽어도 대사가 이 키를 보고 환불한다. */
     private Map<String, Object> claimUnappliedRefund(Long paymentId, LocalDateTime now, String errorMessage) {
-        idempotencyKeyRepository.save(PaymentCommandService.unappliedProrationRefundClaim(paymentId, now));
+        idempotencyKeyRepository.save(PaymentCommandService.unappliedRefundClaim(paymentId, now));
         return unappliedResponse(paymentId, errorMessage);
     }
 
@@ -566,14 +563,14 @@ public class ProrationPaymentService {
     }
 
     /**
-     * 결제 서비스에 따른 PG 설정
+     * 결제 서비스에 따른 PG 설정. 받는 값은 일반 체크아웃과 같다(kakao, toss, nice, 비우면 kakao).
      */
     private String getPgByPaymentService(String paymentService) {
-        if (paymentService == null) {
+        if (paymentService == null || paymentService.isBlank()) {
             return "kakaopay.TC0ONETIME";
         }
 
-        switch (paymentService.toLowerCase()) {
+        switch (paymentService.trim().toLowerCase()) {
             case "kakao":
                 return "kakaopay.TC0ONETIME";
             case "toss":
@@ -581,7 +578,7 @@ public class ProrationPaymentService {
             case "nice":
                 return "nice.TC0ONETIME";
             default:
-                return "kakaopay.TC0ONETIME";
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 paymentService 입니다.");
         }
     }
 

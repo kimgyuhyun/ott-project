@@ -412,7 +412,7 @@ class RefundIdempotencyTest {
         assertThat(refundOutcome()).isEqualTo("rejected-409"); // 배치 전에는 재환불이 막혀 있다
 
         backdateClaim();
-        given(paymentGateway.findRefundStatus(IMP_UID)).willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
+        given(paymentGateway.findRefundStatus(IMP_UID, null)).willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
 
         reconciliationService.reconcileStaleRefundClaims();
 
@@ -438,7 +438,7 @@ class RefundIdempotencyTest {
         assertThat(refundOutcome()).isEqualTo("rejected-500");
 
         backdateClaim();
-        given(paymentGateway.findRefundStatus(IMP_UID)).willReturn(PaymentGateway.RefundStatus.REFUNDED);
+        given(paymentGateway.findRefundStatus(IMP_UID, null)).willReturn(PaymentGateway.RefundStatus.REFUNDED);
 
         reconciliationService.reconcileStaleRefundClaims();
 
@@ -461,7 +461,7 @@ class RefundIdempotencyTest {
 
         // 확정된 뒤에는 다시 돌아도 역조회를 하지 않는다(배치 대상은 CLAIMED 뿐이다).
         reconciliationService.reconcileStaleRefundClaims();
-        verify(paymentGateway).findRefundStatus(IMP_UID);
+        verify(paymentGateway).findRefundStatus(IMP_UID, null);
     }
 
     @Test
@@ -474,7 +474,7 @@ class RefundIdempotencyTest {
         assertThat(refundOutcome()).isEqualTo("rejected-500");
 
         backdateClaim();
-        given(paymentGateway.findRefundStatus(IMP_UID)).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
+        given(paymentGateway.findRefundStatus(IMP_UID, null)).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
 
         reconciliationService.reconcileStaleRefundClaims();
 
@@ -500,7 +500,7 @@ class RefundIdempotencyTest {
 
         reconciliationService.reconcileStaleRefundClaims();
 
-        verify(paymentGateway, never()).findRefundStatus(anyString());
+        verify(paymentGateway, never()).findRefundStatus(any(), any());
         assertThat(idempotencyKeyRepository.count()).isEqualTo(1);
     }
 }

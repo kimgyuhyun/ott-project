@@ -253,8 +253,8 @@ export default function MembershipManagePage() {
         "환불 가능 기간을 초과",
       )
         ? "환불 가능 기간(7일)을 초과했습니다."
-        : (error as Error).message?.includes("콘텐츠를 시청한 경우")
-          ? "콘텐츠를 시청한 경우 환불이 불가합니다."
+        : (error as Error).message?.includes("4화 이상을 재생한 경우")
+          ? "결제 후 4화 이상을 재생한 경우 환불이 불가합니다."
           : "환불 처리 중 오류가 발생했습니다.";
       setNotice({ type: "error", title: "환불 실패", message: errorMessage });
     } finally {
@@ -656,11 +656,11 @@ export default function MembershipManagePage() {
           <h3 className={styles.sectionTitle}>환불 가능한 결제 내역</h3>
           <div className={styles.refundNotice}>
             <p className={styles.refundNoticeText}>
-              • 환불은 결제일로부터 7일 이내에 서비스를 전혀 이용하지 않았을
-              때만 가능합니다.
+              • 환불은 결제일로부터 7일 이내에만 가능합니다.
             </p>
             <p className={styles.refundNoticeText}>
-              • 감상하신 작품이 있는 경우 환불이 제한됩니다.
+              • 결제 후 4화 이상을 재생하면 환불이 불가합니다. 재생을 시작하기만
+              해도 재생한 것으로 봅니다.
             </p>
           </div>
 

@@ -28,6 +28,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> { // 결
 
     List<Payment> findByUser_IdAndStatus(Long userId, PaymentStatus status); // 환불 보정이 남은 유효 결제를 확인
 
+    // 차액 환불용: after 뒤에 성공한 결제와, after 뒤에 시작해 아직 결과를 모르는 재청구(RebillMerchantUid)
+    @Query("select p from Payment p where p.user.id = :userId and ("
+            + "(p.status = com.ottproject.ottbackend.enums.PaymentStatus.SUCCEEDED and p.paidAt > :after)"
+            + " or (p.status = com.ottproject.ottbackend.enums.PaymentStatus.PENDING"
+            + " and p.providerSessionId like 'rebill%' and p.createdAt > :after))")
+    List<Payment> findSucceededOrRebillingAfter(@Param("userId") Long userId, @Param("after") LocalDateTime after);
+
     // 대사 배치용: 특정 상태이면서 생성 시각이 구간 내인 결제 조회(오래된 PENDING 정리)
     List<Payment> findByStatusAndCreatedAtBetween(PaymentStatus status, LocalDateTime from, LocalDateTime to);
 
@@ -53,4 +60,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> { // 결
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Payment p where p.id = :id")
     Optional<Payment> findByIdForUpdate(@Param("id") Long id);
+
+    /**
+     * 사용자가 요청한 환불이 아직 끝나지 않았는가(선점만 됐고 결과가 확정되지 않음).
+     * 키 형식은 PaymentCommandService.refundIdempotencyKey 와 같다. 용도로 좁혀 구독에 반영하지 않은 결제의 자동 환불은 뺀다.
+     */
+    @Query("select count(k) > 0 from Payment p, IdempotencyKey k where p.user.id = :userId"
+            + " and k.keyValue = concat(:purpose, ':', cast(p.id as string)) and k.purpose = :purpose"
+            + " and k.status = com.ottproject.ottbackend.enums.IdempotencyKeyStatus.CLAIMED")
+    boolean existsRefundInProgress(@Param("userId") Long userId, @Param("purpose") String purpose);
 }

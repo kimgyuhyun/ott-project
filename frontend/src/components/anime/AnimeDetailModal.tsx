@@ -740,6 +740,23 @@ function AnimeDetailModalBody({
   // true인 경우는 detail.epsodes as Episode[]
   // epsides가배열임이 확정되었으니, 타입스크립트에 "이건 Epsodes[]라고 봐도 돼"라고 타입 단언하고 해당 배열 자체를 결과로 할당
   // false 인 경우 빈 배열 []을 episodes에 할당함
+
+  // 재생 버튼이 여는 회차. 비공개·공개 전 회차는 건너뛴다.
+  // 다 본 기록이 있으면 그다음 회차, 기록이 없거나 다음 회차가 없으면 첫 회차를 연다.
+  const playableEpisodes = episodes.filter(
+    (e) => e.isActive !== false && e.isReleased !== false,
+  );
+  const nextEpisode = watchHistory?.completed
+    ? playableEpisodes.find((e) => e.episodeNumber > watchHistory.episodeNumber)
+    : undefined;
+  const playEpisode = nextEpisode ?? playableEpisodes[0];
+  const getPlayButtonLabel = () => {
+    if (!detail?.episodes) return "재생하기"; // 상세를 아직 못 받은 상태
+    if (!playEpisode) return "공개 예정";
+    const isRewatch = watchHistory?.completed && !nextEpisode;
+    return `${playEpisode.episodeNumber}화 ${isRewatch ? "다시보기" : "재생하기"}`;
+  };
+
   const getFallbackEpisodeThumb = (episodeNumber?: number) => {
     // epsodeNumbe 값을 인자로 받는데, ?가 있으므로 이 인자는 "옵셔널", 즉 전달해도 되고 안해도 된다는뜻 옵셔널 파라미터라는 뜻임
     // 즉 epsodeNumbe 변수에 값을 number 타입으로 받을껀데 옵셔널 파라미터를 걸어놨으니
@@ -1124,24 +1141,16 @@ function AnimeDetailModalBody({
                           animeId: detail?.aniId, // detail.aniId 값을 콘솔에 출력
                         });
 
-                        // 시청 기록이 있지만 완료된 경우: 다음 에피소드부터 시작
-                        // 시청 기록이 없는 경우: 1화부터 시작
-                        let nextEpisodeId = 1; // 시청기록이 없는 상태면 여기를 사용 1화부터 시작
-                        if (watchHistory && watchHistory.completed) {
-                          // 시청기록이 있고 정주행한 상태면
-                          nextEpisodeId = watchHistory.episodeNumber + 1;
-                          // 현재 시청기록에있는 에피소드번호에 +1해서 nextEpisodeId 변수에 할당함
-                        }
-
-                        const url = `/player?episodeId=${nextEpisodeId}&animeId=${detail?.aniId}`;
+                        if (!playEpisode) return;
+                        const url = `/player?episodeId=${playEpisode.id}&animeId=${detail?.aniId}`;
                         // player 페이지로 이동 url를 생성하는 구조임
                         // /player?episodeId=14%anmieId=50 형식으로 추가됨
-                        // 만약 처음 시청하는거면 /player?epsodeId=1%anmieId=50 형식으로 추가됨
                         console.log("🔗 이동할 URL:", url);
                         router.push(url); // roter.push()에 url을넘겨주면 브라우저가 그 주소로 이동함
                         // 보통 전체 새로고침 없이SPA처럼 전환됨
                         onClose(); // 사용자가 재생하기 버튼 클릭 -> player 페이지로 이동 -> 지금 떠있는 애니 상세 모달을 닫기위해 onClose() 함수를 호출한것
                       }}
+                      disabled={!playEpisode}
                       className={styles.playButton} // 재생하기 버튼에 CSS 모듈 적용
                     >
                       <div className={styles.playButtonIcon}>
@@ -1150,11 +1159,7 @@ function AnimeDetailModalBody({
                         </svg>
                       </div>
                       <span className={styles.playButtonText}>
-                        {watchHistory && watchHistory.completed
-                          ? `${watchHistory.episodeNumber + 1}화 재생하기`
-                          : "1화 재생하기"}
-                        {/* 시청기록이 있고 정주행 완료한 상태면 시청기록에 있는 에피소드 번호에 +1하고 그 값+화 재생하기라고 랜더링
-                        시청기록이 없으면 1화 재생하기 텍스트를 렌더링해줌*/}
+                        {getPlayButtonLabel()}
                       </span>
                     </button>
                   </div>

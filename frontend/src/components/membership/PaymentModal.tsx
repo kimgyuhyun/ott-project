@@ -35,8 +35,8 @@ export default function PaymentModal({
   const [showSuccess, setShowSuccess] = useState(false);
   const [showError, setShowError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  // 서버 확정을 아직 확인하지 못한 결제(#192). 실패가 아니므로 "결제 실패" 제목을 달지 않는다.
-  const [isPending, setIsPending] = useState(false);
+  // 확인 중인 결제(#192)와 반영하지 않고 환불하는 결제는 실패가 아니므로 "결제 실패" 제목을 달지 않는다.
+  const [errorTitle, setErrorTitle] = useState("결제 실패");
 
   const { processPayment, isLoading, error } = usePayment();
 
@@ -77,7 +77,8 @@ export default function PaymentModal({
       if (result.success) {
         setShowSuccess(true);
       } else {
-        setIsPending(!!result.pending);
+        if (result.pending) setErrorTitle("결제 확인 중");
+        if (result.notApplied) setErrorTitle("멤버십에 반영되지 않은 결제");
         setErrorMessage(result.errorMessage || "결제에 실패했습니다.");
         setShowError(true);
       }
@@ -91,7 +92,7 @@ export default function PaymentModal({
   const handleCloseError = () => {
     setShowError(false);
     setErrorMessage("");
-    setIsPending(false);
+    setErrorTitle("결제 실패");
   };
 
   if (!isOpen) return null;
@@ -290,8 +291,8 @@ export default function PaymentModal({
                   있습니다.
                 </p>
                 <p>
-                  • 환불은 결제일로부터 7일 이내에 서비스를 전혀 이용하지 않았을
-                  때만 가능합니다.
+                  • 환불은 결제일로부터 7일 이내에 가능하며, 결제 후 4화 이상을
+                  재생하면 불가합니다.
                 </p>
               </div>
             </div>
@@ -398,7 +399,7 @@ export default function PaymentModal({
       {showError && (
         <div className={styles.errorModal}>
           <div className={styles.errorContent}>
-            <h3>{isPending ? "결제 확인 중" : "결제 실패"}</h3>
+            <h3>{errorTitle}</h3>
             <p>{errorMessage}</p>
             <button onClick={handleCloseError}>확인</button>
           </div>

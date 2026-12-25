@@ -28,14 +28,50 @@ import {
   getMyReviews,
   getMyComments,
 } from "@/lib/api/user";
-import { toggleReviewLike } from "@/lib/api/reviews";
-import { toggleEpisodeCommentLike } from "@/lib/api/episodeComments";
-import { toggleCommentLike as toggleReviewCommentLike } from "@/lib/api/comments";
+import { deleteMyRating } from "@/lib/api/rating";
+import { deleteReview, toggleReviewLike } from "@/lib/api/reviews";
+import {
+  deleteEpisodeComment,
+  toggleEpisodeCommentLike,
+} from "@/lib/api/episodeComments";
+import {
+  deleteComment as deleteReviewComment,
+  toggleCommentLike as toggleReviewCommentLike,
+} from "@/lib/api/comments";
 import styles from "./mypage.module.css";
 
 type TabType = "recent" | "want" | "purchased" | "binge";
 type ViewMode = "archive" | "activity";
 type ActivityTab = "ratings" | "reviews" | "comments";
+// 보관함·별점은 작품 번호, 리뷰는 리뷰 번호, 댓글은 getCommentKey 값으로 고른다
+type SelectionId = number | string;
+
+// 리뷰 댓글과 회차 댓글은 서로 다른 표라 번호가 겹칠 수 있어 종류를 붙여 구분한다
+const getCommentKey = (comment: MyComment) =>
+  `${comment.targetType}-${comment.commentId}`;
+
+// 고른 항목을 지우고, 실제로 지워진 항목의 id 만 돌려준다
+const deleteSelectedItems = async <T,>(
+  items: T[],
+  selectedIds: Set<SelectionId>,
+  getId: (item: T) => SelectionId,
+  deleteItem: (item: T) => Promise<unknown>,
+) => {
+  const deletedIds = new Set<SelectionId>();
+  await Promise.all(
+    items
+      .filter((item) => selectedIds.has(getId(item)))
+      .map(async (item) => {
+        try {
+          await deleteItem(item);
+          deletedIds.add(getId(item));
+        } catch (err) {
+          console.error(`활동 ${getId(item)} 삭제 실패:`, err);
+        }
+      }),
+  );
+  return deletedIds;
+};
 
 /**
  * 마이페이지
@@ -81,7 +117,7 @@ function MyPageContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isDeleteMode, setIsDeleteMode] = useState(false);
-  const [selectedAnimeIds, setSelectedAnimeIds] = useState<Set<number>>(
+  const [selectedAnimeIds, setSelectedAnimeIds] = useState<Set<SelectionId>>(
     new Set(),
   );
   const [likedReviews, setLikedReviews] = useState<Set<number>>(new Set());
@@ -101,6 +137,8 @@ function MyPageContent() {
 
     if (tab === "activity") {
       setViewMode("activity");
+      setIsDeleteMode(false);
+      setSelectedAnimeIds(new Set());
       if (
         activityTab === "ratings" ||
         activityTab === "reviews" ||
@@ -294,7 +332,7 @@ function MyPageContent() {
   };
 
   // 애니메이션 선택/해제
-  const toggleAnimeSelection = (id: number) => {
+  const toggleAnimeSelection = (id: SelectionId) => {
     setSelectedAnimeIds((prev) => {
       const newSet = new Set(prev);
       if (newSet.has(id)) {
@@ -350,9 +388,7 @@ function MyPageContent() {
           setSelectedAnimeIds(new Set());
         } else {
           const allIds = new Set(
-            (myReviews || [])
-              .map((review) => review.animeId)
-              .filter((id): id is number => id !== undefined),
+            (myReviews || []).map((review) => review.reviewId),
           );
           setSelectedAnimeIds(allIds);
         }
@@ -361,11 +397,7 @@ function MyPageContent() {
         if (selectedAnimeIds.size === commentsLength) {
           setSelectedAnimeIds(new Set());
         } else {
-          const allIds = new Set(
-            (myComments || [])
-              .map((comment) => comment.commentId)
-              .filter((id): id is number => id !== undefined),
-          );
+          const allIds = new Set((myComments || []).map(getCommentKey));
           setSelectedAnimeIds(allIds);
         }
       }
@@ -377,10 +409,69 @@ function MyPageContent() {
     if (selectedAnimeIds.size === 0) return;
 
     try {
-      if (activeTab === "recent") {
+      if (viewMode === "activity") {
+        let deletedIds = new Set<SelectionId>();
+        if (activityTab === "ratings") {
+          deletedIds = await deleteSelectedItems(
+            myRatings || [],
+            selectedAnimeIds,
+            (rating) => rating.animeId,
+            (rating) => deleteMyRating(rating.animeId),
+          );
+          setMyRatings(
+            (prev) =>
+              prev?.filter((rating) => !deletedIds.has(rating.animeId)) || [],
+          );
+        } else if (activityTab === "reviews") {
+          deletedIds = await deleteSelectedItems(
+            myReviews || [],
+            selectedAnimeIds,
+            (review) => review.reviewId,
+            (review) => deleteReview(review.animeId, review.reviewId),
+          );
+          setMyReviews(
+            (prev) =>
+              prev?.filter((review) => !deletedIds.has(review.reviewId)) || [],
+          );
+        } else if (activityTab === "comments") {
+          deletedIds = await deleteSelectedItems(
+            myComments || [],
+            selectedAnimeIds,
+            getCommentKey,
+            (comment) =>
+              comment.targetType === "REVIEW"
+                ? deleteReviewComment(
+                    Number(comment.targetId),
+                    comment.commentId,
+                  )
+                : deleteEpisodeComment(
+                    Number(comment.targetId),
+                    comment.commentId,
+                  ),
+          );
+          setMyComments(
+            (prev) =>
+              prev?.filter(
+                (comment) => !deletedIds.has(getCommentKey(comment)),
+              ) || [],
+          );
+        }
+
+        // 프로필 옆 활동 개수를 지운 결과에 맞춘다
+        getUserStats()
+          .then(setMypageStats)
+          .catch((err) => console.error("활동 통계 갱신 실패:", err));
+
+        const failedCount = selectedAnimeIds.size - deletedIds.size;
+        if (failedCount > 0) {
+          alert(
+            `${selectedAnimeIds.size}개 중 ${failedCount}개를 삭제하지 못했습니다. 다시 시도해주세요.`,
+          );
+        }
+      } else if (activeTab === "recent") {
         // 최근본 탭: 백엔드 API 호출하여 숨김 처리
         const deletePromises = Array.from(selectedAnimeIds).map((aniId) =>
-          hideFromRecent(aniId || 0).catch((err) => {
+          hideFromRecent(Number(aniId)).catch((err) => {
             console.error(`애니메이션 ${aniId} 숨김 처리 실패:`, err);
           }),
         );
@@ -393,7 +484,7 @@ function MyPageContent() {
       } else if (activeTab === "want") {
         // 보고싶다 탭: 찜 취소 API 호출하여 실제 DB에서 삭제
         const deletePromises = Array.from(selectedAnimeIds).map((aniId) =>
-          removeFromWantList(aniId || 0).catch((err) => {
+          removeFromWantList(Number(aniId)).catch((err) => {
             console.error(`애니메이션 ${aniId} 찜 취소 실패:`, err);
           }),
         );
@@ -406,7 +497,7 @@ function MyPageContent() {
       } else if (activeTab === "binge") {
         // 정주행 탭: 시청 기록 완전 삭제 API 호출
         const deletePromises = Array.from(selectedAnimeIds).map((aniId) =>
-          deleteFromBinge(aniId || 0).catch((err) => {
+          deleteFromBinge(Number(aniId)).catch((err) => {
             console.error(`애니메이션 ${aniId} 정주행 삭제 실패:`, err);
           }),
         );
@@ -416,32 +507,6 @@ function MyPageContent() {
         setBingeList((prev) =>
           prev.filter((anime) => !selectedAnimeIds.has(anime.aniId || 0)),
         );
-      } else if (viewMode === "activity") {
-        if (activityTab === "ratings") {
-          // 별점 삭제: 프론트엔드에서만 제거 (실제 삭제 API는 없음)
-          setMyRatings(
-            (prev) =>
-              prev?.filter(
-                (rating) => !selectedAnimeIds.has(rating.animeId || 0),
-              ) || [],
-          );
-        } else if (activityTab === "reviews") {
-          // 리뷰 삭제: 프론트엔드에서만 제거 (실제 삭제 API는 없음)
-          setMyReviews(
-            (prev) =>
-              prev?.filter(
-                (review) => !selectedAnimeIds.has(review.animeId || 0),
-              ) || [],
-          );
-        } else if (activityTab === "comments") {
-          // 댓글 삭제: 프론트엔드에서만 제거 (실제 삭제 API는 없음)
-          setMyComments(
-            (prev) =>
-              prev?.filter(
-                (comment) => !selectedAnimeIds.has(comment.commentId || 0),
-              ) || [],
-          );
-        }
       }
 
       setIsDeleteMode(false);
@@ -458,24 +523,15 @@ function MyPageContent() {
     animeId?: number;
     episodeId?: number;
     positionSec?: number;
-    commentId?: number;
+    selectionId?: SelectionId;
     title?: string;
     posterUrl?: string;
   }) => {
-    // 댓글 탭 + 삭제 모드에서는 commentId로 토글
-    if (isDeleteMode && viewMode === "activity" && activityTab === "comments") {
-      const cid = Number(anime?.commentId);
-      if (cid) {
-        toggleAnimeSelection(cid);
-      }
-      return;
-    }
-
     const aniId = (anime?.aniId ?? anime?.id ?? anime?.animeId) || 0;
 
     // 삭제 모드일 때는 선택/해제만 (기본: aniId)
     if (isDeleteMode) {
-      toggleAnimeSelection(aniId);
+      toggleAnimeSelection(anime.selectionId ?? aniId);
       return;
     }
 
@@ -720,7 +776,11 @@ function MyPageContent() {
                       {tabs.map((tab) => (
                         <button
                           key={tab.id}
-                          onClick={() => setActiveTab(tab.id)}
+                          onClick={() => {
+                            setActiveTab(tab.id);
+                            setIsDeleteMode(false);
+                            setSelectedAnimeIds(new Set());
+                          }}
                           className={`${styles.tabButton} ${
                             activeTab === tab.id ? styles.tabButtonActive : ""
                           }`}
@@ -1401,7 +1461,9 @@ function MyPageContent() {
                           <div className={styles.reviewList}>
                             {myReviews.map((item: MyReview, idx: number) => {
                               const aniId = item.animeId || 0;
-                              const isSelected = selectedAnimeIds.has(aniId);
+                              const isSelected = selectedAnimeIds.has(
+                                item.reviewId,
+                              );
 
                               return (
                                 <div
@@ -1411,6 +1473,7 @@ function MyPageContent() {
                                     handleAnimeClick({
                                       aniId: aniId,
                                       animeId: aniId,
+                                      selectionId: item.reviewId,
                                       title: item.title,
                                       posterUrl: item.posterUrl,
                                     })
@@ -1664,9 +1727,9 @@ function MyPageContent() {
                                 aria-label="내 댓글 목록"
                               >
                                 {sorted.map((item: MyComment, idx: number) => {
-                                  const commentId = item.commentId || 0;
+                                  const commentKey = getCommentKey(item);
                                   const isSelected =
-                                    selectedAnimeIds.has(commentId);
+                                    selectedAnimeIds.has(commentKey);
 
                                   return (
                                     <div
@@ -1677,7 +1740,7 @@ function MyPageContent() {
                                         handleAnimeClick({
                                           aniId: item.animeId || 0,
                                           animeId: item.animeId || 0,
-                                          commentId: commentId,
+                                          selectionId: commentKey,
                                           title: item.title,
                                           posterUrl: item.posterUrl,
                                         })

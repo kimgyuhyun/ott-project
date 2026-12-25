@@ -75,17 +75,14 @@ export default function PasswordChangePage() {
       return;
     }
 
-    if (formData.newPassword.length < 8) {
-      setError("새 비밀번호는 8자 이상이어야 합니다.");
+    // 길이 규칙은 가입과 같다(서버의 ChangePasswordRequestDto·EmailAuthService).
+    if (formData.newPassword.length < 6) {
+      setError("새 비밀번호는 최소 6자 이상이어야 합니다.");
       return;
     }
-
-    // 비밀번호 규칙 검사 (영문/숫자/특수문자 중 2가지 이상)
-    const passwordRegex =
-      /^(?=.*[a-zA-Z])(?=.*\d)|(?=.*[a-zA-Z])(?=.*[!@#$%^&*])|(?=.*\d)(?=.*[!@#$%^&*])/;
-    if (!passwordRegex.test(formData.newPassword)) {
+    if (new TextEncoder().encode(formData.newPassword).length > 72) {
       setError(
-        "새 비밀번호는 영문/숫자/특수문자 중 2가지 이상을 포함해야 합니다.",
+        "비밀번호가 너무 깁니다. 영문·숫자 72자, 한글 24자까지 쓸 수 있습니다.",
       );
       return;
     }
@@ -155,7 +152,7 @@ export default function PasswordChangePage() {
                   <label className={styles.socialInputLabel}>새 비밀번호</label>
                   <div className={styles.socialInputWrapper}>
                     <input
-                      placeholder="8자 이상 영문/숫자/특수문자 중 2가지 포함"
+                      placeholder="6자 이상 입력해주세요."
                       className={styles.socialInput}
                       type="password"
                       disabled
@@ -235,7 +232,7 @@ export default function PasswordChangePage() {
                   type="password"
                   id="newPassword"
                   name="newPassword"
-                  placeholder="8자 이상 영문/숫자/특수문자 중 2가지 포함"
+                  placeholder="6자 이상 입력해주세요."
                   value={formData.newPassword}
                   onChange={handleInputChange}
                   className={styles.passwordInput}

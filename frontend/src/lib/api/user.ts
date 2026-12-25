@@ -275,14 +275,31 @@ export async function getUserStats(): Promise<MypageStats> {
 }
 
 // 비밀번호 변경
+// 성공하면 서버가 다른 기기의 세션만 끊는다. 지금 기기는 로그인된 채로 남는다.
+// apiCall 을 쓰지 않는 이유: 성공 응답이 JSON 이 아니라 텍스트이고, 실패하면 서버가 준 이유를 화면에 그대로 보여야 한다.
 export async function changePassword(passwordData: {
   currentPassword: string;
   newPassword: string;
-}) {
-  return apiCall("/api/settings/change-password", {
+}): Promise<void> {
+  const response = await fetch("/api/auth/settings/change-password", {
     method: "PUT",
+    credentials: "include", // 세션 쿠키 포함
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(passwordData),
   });
+  if (response.ok) return;
+
+  // 이유는 두 형태로 온다: 전역 예외 처리기의 JSON({code, message})과 컨트롤러가 직접 만든 평문.
+  // 그 밖(프록시의 HTML 오류 화면 등)은 사용자에게 보일 문구가 아니다.
+  const contentType = response.headers.get("content-type") ?? "";
+  let message: string | undefined;
+  if (contentType.includes("json")) {
+    const body = await response.json().catch(() => null);
+    message = body?.message;
+  } else if (contentType.includes("text/plain")) {
+    message = await response.text();
+  }
+  throw new Error(message || "비밀번호 변경에 실패했습니다.");
 }
 
 // 이메일 변경

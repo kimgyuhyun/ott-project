@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -281,6 +283,106 @@ class ImportPaymentGatewayTest {
 
             assertThat(gateway.verifyPayment(IMP_UID, MERCHANT_UID, EXPECTED_AMOUNT))
                     .isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("findRefundStatus - 단건 조회가 404 인 결제는 merchant_uid 로 판정한다")
+    class RefundStatusLookup {
+
+        private static final HttpClientErrorException NOT_FOUND =
+                HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null);
+
+        /** 단건 조회와 merchant_uid 조회의 응답을 따로 정한다. 예외를 주면 그 조회가 실패한다. */
+        private void givenLookups(Object single, Object byMerchantUid) throws Exception {
+            Object tokenResponse = newTokenResponse("test-token");
+            given(rest.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                    .willAnswer(invocation -> {
+                        String url = invocation.getArgument(0);
+                        if (url.endsWith("/users/getToken")) {
+                            return ResponseEntity.ok(tokenResponse);
+                        }
+                        Object result = url.endsWith("/payments/find/" + MERCHANT_UID) ? byMerchantUid : single;
+                        if (result instanceof RuntimeException failure) {
+                            throw failure;
+                        }
+                        return ResponseEntity.ok(Map.of("response", result));
+                    });
+        }
+
+        private Map<String, Object> payment(String status, String impUid) {
+            return Map.of("status", status, "amount", EXPECTED_AMOUNT, "merchant_uid", MERCHANT_UID, "imp_uid", impUid);
+        }
+
+        private PaymentGateway.RefundStatus lookup() {
+            return gateway.findRefundStatus(IMP_UID, MERCHANT_UID);
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+            "cancelled, REFUNDED",
+            "paid, NOT_REFUNDED",
+            "ready, UNKNOWN",
+            "failed, UNKNOWN",
+            "CANCELLED, UNKNOWN"
+        })
+        @DisplayName("같은 결제의 기록이 취소면 환불됨, 승인이면 환불 안 됨이고 나머지는 모른다")
+        void fallsBackToMerchantUid(String status, PaymentGateway.RefundStatus expected) throws Exception {
+            givenLookups(NOT_FOUND, payment(status, IMP_UID));
+
+            assertThat(lookup()).isEqualTo(expected);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"cancelled", "paid"})
+        @DisplayName("주문번호로 찾은 기록이 다른 결제면 모른다")
+        void otherPaymentIsUnknown(String status) throws Exception {
+            givenLookups(NOT_FOUND, payment(status, "imp_someone_else"));
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.UNKNOWN);
+        }
+
+        @Test
+        @DisplayName("주문번호로도 기록이 없으면 모른다")
+        void noRecordIsUnknown() throws Exception {
+            givenLookups(NOT_FOUND, NOT_FOUND);
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.UNKNOWN);
+        }
+
+        @Test
+        @DisplayName("주문번호 조회가 실패하면 모른다")
+        void failedFallbackIsUnknown() throws Exception {
+            givenLookups(NOT_FOUND, new RestClientException("read timed out"));
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.UNKNOWN);
+        }
+
+        @Test
+        @DisplayName("단건 조회가 404 가 아닌 이유로 실패하면 주문번호로 넘어가지 않고 모른다")
+        void onlyNotFoundFallsBack() throws Exception {
+            givenLookups(new RestClientException("read timed out"), payment("paid", IMP_UID));
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.UNKNOWN);
+        }
+
+        @Test
+        @DisplayName("토큰 발급의 404 는 결제를 조회하지 못한 것이라 주문번호 조회로 넘어가지 않고 모른다")
+        void tokenNotFoundIsUnknown() {
+            given(rest.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                    .willThrow(NOT_FOUND);
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.UNKNOWN);
+            verify(rest, never())
+                    .exchange(contains("/payments/"), any(HttpMethod.class), any(HttpEntity.class), any(Class.class));
+        }
+
+        @Test
+        @DisplayName("단건 조회가 되면 그 상태로 판정한다")
+        void singleLookupComesFirst() throws Exception {
+            givenLookups(payment("cancelled", IMP_UID), payment("paid", IMP_UID));
+
+            assertThat(lookup()).isEqualTo(PaymentGateway.RefundStatus.REFUNDED);
         }
     }
 

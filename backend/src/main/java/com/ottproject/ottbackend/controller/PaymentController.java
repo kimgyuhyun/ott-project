@@ -68,6 +68,7 @@ public class PaymentController { // 결제 컨트롤러 시작
             summary = "결제 확정(클라이언트)",
             description = "결제창 성공 콜백에서 imp_uid로 결제를 아임포트 API에 재검증하고 즉시 확정/지급합니다. 웹훅 미도달을 대비한 주 경로입니다.") // Swagger 문서화
     @ApiResponse(responseCode = "200", description = "확정 완료: 결제 상태 반환") // 200 문서화
+    @ApiResponse(responseCode = "409", description = "다른 멤버십을 이용 중이라 반영하지 않음: 결제 금액은 전액 환불")
     @PostMapping("/payments/{paymentId}/complete") // HTTP POST 매핑: 클라이언트 결제 확정
     public ResponseEntity<PaymentResultResponseDto> complete(
             @PathVariable Long paymentId, // 확정할 결제 ID
@@ -156,7 +157,7 @@ public class PaymentController { // 결제 컨트롤러 시작
         return ResponseEntity.ok(list); // 200 OK + 목록 반환
     }
 
-    @Operation(summary = "환불 요청", description = "결제일로부터 7일 이내이며 전혀 시청하지 않았을 때만 환불합니다.") // Swagger 문서화
+    @Operation(summary = "환불 요청", description = "결제일로부터 7일 이내이며 결제 후 4화 이상을 재생하지 않았을 때만 환불합니다.") // Swagger 문서화
     @ApiResponse(responseCode = "200", description = "환불 완료") // 200 문서화
     @PostMapping("/payments/{paymentId}/refund") // HTTP POST 매핑: 환불 요청
     public ResponseEntity<Void> refund(@PathVariable Long paymentId, HttpSession session) { // 환불 API

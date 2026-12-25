@@ -55,6 +55,15 @@ test.describe("재생 경로", () => {
       `${today}요일 신작이 비었으면 시드 데이터가 없다는 뜻이다`,
     ).toBeTruthy();
 
+    const detail = await (
+      await request.get(`/api/anime/${weekly[0].aniId}`)
+    ).json();
+    const firstEpisode = detail.episodes.find(
+      (e: { isActive?: boolean; isReleased?: boolean }) =>
+        e.isActive !== false && e.isReleased !== false,
+    );
+    expect(firstEpisode, `${title} 에 볼 수 있는 회차가 없다`).toBeTruthy();
+
     await page.goto("/");
 
     const poster = page.locator(`img[alt="${title}"]`).first();
@@ -71,9 +80,11 @@ test.describe("재생 경로", () => {
       .first()
       .click();
 
-    // 재생 진입은 쿼리스트링으로 판정한다. 두 id 가 모두 채워졌다는 것은 상세 응답에서
-    // 다음 화를 골라내는 로직까지 돌았다는 뜻이다.
-    await expect(page).toHaveURL(/\/player\?episodeId=\d+&animeId=\d+/);
+    // 재생 진입은 쿼리스트링으로 판정한다. 회차 id 는 전체 작품에서 하나씩 매겨지므로
+    // 형식만 보지 않고, 고른 작품의 첫 회차 id 와 같은지까지 본다.
+    await expect(page).toHaveURL(
+      `/player?episodeId=${firstEpisode.id}&animeId=${weekly[0].aniId}`,
+    );
 
     // video 엘리먼트는 재생권한 판정과 HLS 서명 URL 발급이 끝나야 붙는다.
     // 비로그인으로 같은 경로를 타면 /player 까지는 가지만 여기서 멈춘다(실측: video 0개).

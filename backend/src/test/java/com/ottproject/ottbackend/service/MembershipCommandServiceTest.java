@@ -34,6 +34,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
@@ -112,7 +114,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 멱등 - 같은 키로 다시 오면 아무것도 하지 않는다(중복 메일 방지)")
     void cancelIsIdempotent() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.of(mock(IdempotencyKey.class)));
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.of(mock(IdempotencyKey.class)));
 
         service.cancel(1L, cancelReq("key-1"));
 
@@ -122,7 +125,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 - 멱등키를 처리 '전에' 선삽입한다(제약이 동시 요청을 판정해야 하므로)")
     void cancelInsertsIdempotencyKeyBeforeProcessing() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.empty());
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.empty());
         given(subscriptionRepository.findAllByUserAndStatusInForUpdate(eq(1L), any()))
                 .willReturn(List.of(sub));
 
@@ -138,7 +142,8 @@ class MembershipCommandServiceTest {
     @Test
     @DisplayName("해지 - 멱등키 선삽입이 제약에 걸리면 중복 요청으로 보고 중단한다(메일 재발송 없음)")
     void cancelStopsWhenIdempotencyKeyAlreadyClaimed() {
-        given(idempotencyKeyRepository.findByKeyValue("key-1")).willReturn(Optional.empty()); // 빠른 경로는 통과
+        given(idempotencyKeyRepository.findByKeyValue("membership.cancel:1:key-1"))
+                .willReturn(Optional.empty()); // 빠른 경로는 통과
         given(idempotencyKeyRepository.saveAndFlush(any(IdempotencyKey.class)))
                 .willThrow(new DataIntegrityViolationException("ux_idempotency_key")); // 경합에서 진 쪽
 
@@ -348,6 +353,25 @@ class MembershipCommandServiceTest {
         assertThat(latest.getStartAt()).isEqualTo(latestStart);
         assertThat(latest.getEndAt()).isEqualTo(latestEnd.plusMonths(1));
         assertThat(latest.getNextBillingAt()).isEqualTo(latestEnd.plusMonths(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("구독 - 다른 플랜을 이용 중이면(무기한 구독 포함) 반영하지 않고 구독을 그대로 둔다")
+    void subscribeWithOtherPlanWhileActiveIsNotApplied(boolean unlimited) {
+        LocalDateTime end = unlimited ? null : LocalDateTime.now().plusDays(10);
+        MembershipPlan premium = plan("PREMIUM", 14900L, 1);
+        MembershipSubscription latest = MembershipSubscription.createSubscription(
+                User.reference(1L), premium, LocalDateTime.now().minusDays(20), end);
+        givenUserLock();
+        given(planRepository.findByCode("BASIC")).willReturn(Optional.of(plan("BASIC", 9900L, 1)));
+        given(subscriptionRepository.findTopByUser_IdOrderByStartAtDesc(1L)).willReturn(Optional.of(latest));
+
+        assertThat(service.subscribe(1L, subscribeReq("BASIC"))).isFalse();
+
+        verify(subscriptionRepository, never()).save(any());
+        assertThat(latest.getMembershipPlan()).isSameAs(premium);
+        assertThat(latest.getEndAt()).isEqualTo(end);
     }
 
     @Test

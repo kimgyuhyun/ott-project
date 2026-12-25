@@ -33,6 +33,8 @@ interface PaymentResult {
   success: boolean;
   /** 결제창은 끝났지만 서버 확정을 아직 확인하지 못했다(실패가 아니다) */
   pending?: boolean;
+  /** 결제는 됐지만 멤버십에 반영하지 않고 전액 환불한다 */
+  notApplied?: boolean;
   paymentId?: number;
   errorMessage?: string;
   redirectUrl?: string | null;
@@ -215,7 +217,17 @@ export const usePayment = () => {
             );
             logPaymentEvent("Payment confirm outcome", { paymentId, outcome });
 
-            if (outcome === "FAILED") {
+            if (outcome.status === "NOT_APPLIED") {
+              setPaymentState((prev) => ({ ...prev, status: "idle" }));
+              resolve({
+                success: false,
+                notApplied: true,
+                paymentId,
+                errorMessage: outcome.message,
+              });
+              return;
+            }
+            if (outcome.status === "FAILED") {
               const error = new PaymentError(
                 PaymentErrorCode.PAYMENT_FAILED,
                 "결제가 완료되지 않았습니다.",
@@ -224,7 +236,7 @@ export const usePayment = () => {
               resolve({ success: false, errorMessage: error.message });
               return;
             }
-            if (outcome === "PENDING") {
+            if (outcome.status === "PENDING") {
               // 실패가 아니다. 웹훅·대사(10분 주기)가 곧 확정할 수 있고, 금액 불일치처럼 사람이 봐야 하는 건이면
               // 대사가 경보를 올린다. 다시 결제하면 이중 결제가 되므로 그것부터 막는다.
               setPaymentState((prev) => ({ ...prev, status: "idle" }));
@@ -345,8 +357,8 @@ export const usePayment = () => {
           setPaymentState((prev) => ({ ...prev, retryCount: 0 }));
           return result;
         }
-        // 확인 중인 결제를 다시 시도하면 새 결제창이 열려 이중 결제가 된다(#192)
-        if (result.pending) {
+        // 확인 중이거나 환불되는 결제를 다시 시도하면 새 결제창이 열려 이중 결제가 된다(#192)
+        if (result.pending || result.notApplied) {
           return result;
         }
 

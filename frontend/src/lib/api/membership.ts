@@ -25,7 +25,17 @@ async function apiCall<T>(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`API Error: ${response.status} ${errorText}`);
+    // 호출자가 "서버가 거절함"과 "응답을 못 받음"을 구분할 수 있게 상태와 서버 문구를 함께 넘긴다.
+    let message: string | undefined;
+    try {
+      message = JSON.parse(errorText)?.message;
+    } catch {
+      message = undefined;
+    }
+    throw Object.assign(
+      new Error(`API Error: ${response.status} ${errorText}`),
+      { response: { status: response.status, data: { message } } },
+    );
   }
 
   // JSON 미기대 응답은 바로 종료 (void 응답 처리)

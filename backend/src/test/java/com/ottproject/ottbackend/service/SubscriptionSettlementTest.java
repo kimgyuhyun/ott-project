@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto;
 import com.ottproject.ottbackend.dto.MembershipPlanChangeRequestDto;
 import com.ottproject.ottbackend.dto.MembershipSubscribeRequestDto;
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
@@ -60,6 +61,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -554,6 +556,83 @@ class SubscriptionSettlementTest {
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
+    // ===== 일반 결제 확정으로 들어온 전용 경로 결제 =====
+
+    @Test
+    @DisplayName("차액 결제는 일반 결제 확정으로 처리되지 않고, 전용 확정은 그대로 된다")
+    void prorationIsRejectedByCheckoutConfirm() {
+        Long userId = subscriber("proration-confirm@example.com");
+        Long paymentId = prorationCheckout(userId);
+        Map<String, Object> before = subscription(userId);
+        LocalDateTime endBefore = endAt(userId);
+
+        assertThat(checkoutConfirmStatus(userId, paymentId)).isEqualTo(400);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("PENDING");
+        assertThat(subscription(userId)).isEqualTo(before);
+
+        completeProration(userId, paymentId, "imp_1");
+
+        assertThat(checkoutConfirmStatus(userId, paymentId)).as("이미 확정된 차액").isEqualTo(400);
+        assertThat(planCode(userId)).isEqualTo(premium);
+        assertThat(endAt(userId)).isEqualTo(endBefore);
+    }
+
+    @Test
+    @DisplayName("재청구 결제는 일반 결제 확정으로 처리되지 않는다")
+    void rebillIsRejectedByCheckoutConfirm() {
+        Long userId = expiredSubscriber("rebill-confirm@example.com");
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        Map<String, Object> before = subscription(userId);
+
+        assertThat(checkoutConfirmStatus(userId, rebillPayment(userId))).isEqualTo(400);
+
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("PENDING");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 차액 결제 서비스 값 =====
+
+    @ParameterizedTest
+    @ValueSource(strings = {"kakao\",\"currentPlanCode\":\"PREMIUM", "kakao\"", "없는결제사"})
+    @DisplayName("차액 결제의 결제 서비스가 목록에 없으면 400 이고 결제를 만들지 않는다")
+    void prorationCheckoutRejectsUnknownPaymentService(String paymentService) {
+        Long userId = subscriber("unknown-service@example.com");
+        ProrationPaymentRequestDto request = prorationRequest(KEY_1);
+        request.setPaymentService(paymentService);
+
+        assertThat(checkoutStatus(userId, request)).isEqualTo(400);
+
+        assertThat(prorationPayments()).isZero();
+        verify(paymentGateway, never()).prepare(any(), anyLong());
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "null",
+            value = {
+                "null, kakaopay.TC0ONETIME",
+                "' ', kakaopay.TC0ONETIME",
+                "kakao, kakaopay.TC0ONETIME",
+                "' Toss ', tosspay.TC0ONETIME",
+                "nice, nice.TC0ONETIME"
+            })
+    @DisplayName("결제 서비스는 결제창만 정하고, 결제에 저장되는 정보는 어느 서비스든 같다")
+    void paymentServiceOnlySelectsCheckoutWindow(String paymentService, String expectedPg) {
+        Long userId = subscriber("known-service@example.com");
+        ProrationPaymentRequestDto request = prorationRequest(KEY_1);
+        request.setPaymentService(paymentService);
+
+        Map<String, Object> response = prorationPaymentService.createProrationCheckout(userId, request);
+
+        assertThat(response.get("pg")).isEqualTo(expectedPg);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT metadata FROM payments WHERE id = ?", String.class, response.get("paymentId")))
+                .isEqualTo("{\"type\":\"proration\",\"currentPlanCode\":\"%s\",\"targetPlanCode\":\"%s\"}"
+                        .formatted(basic, premium));
+    }
+
     // ===== 차액 결제 이중 납부 =====
 
     @Test
@@ -681,21 +760,234 @@ class SubscriptionSettlementTest {
         assertThat(paymentStatus(second)).as("재현 전제").isEqualTo("SUCCEEDED");
         AtomicInteger refunds = new AtomicInteger();
         givenRefund(refunds::incrementAndGet);
-        jdbcTemplate.update(
-                "UPDATE idempotency_keys SET created_at = ? WHERE status = 'CLAIMED'",
-                LocalDateTime.now().minusMinutes(11));
+        staleRefundClaims();
 
-        given(paymentGateway.findRefundStatus("imp_2")).willReturn(PaymentGateway.RefundStatus.UNKNOWN);
+        given(paymentGateway.findRefundStatus("imp_2", sessionId(second)))
+                .willReturn(PaymentGateway.RefundStatus.UNKNOWN);
         paymentReconciliationService.reconcileStaleRefundClaims();
         assertThat(refundClaimStatus(second)).as("판정 불가면 시도 기록을 유지한다").isEqualTo("CLAIMED");
         assertThat(refunds).hasValue(0);
 
-        given(paymentGateway.findRefundStatus("imp_2")).willReturn(actual);
+        given(paymentGateway.findRefundStatus("imp_2", sessionId(second))).willReturn(actual);
         paymentReconciliationService.reconcileStaleRefundClaims();
 
         assertThat(refunds).hasValue(actual == PaymentGateway.RefundStatus.NOT_REFUNDED ? 1 : 0);
         assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
         assertThat(refundClaimStatus(second)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    // ===== 이용 중인 멤버십과 다른 플랜을 또 낸 결제 =====
+
+    /** 결제창에서 끝난 체크아웃 결제가 확정되는 경로 */
+    enum ConfirmPath {
+        CLIENT,
+        WEBHOOK,
+        RECONCILIATION,
+        EXPIRED_RECONCILIATION
+    }
+
+    private void confirmCheckout(ConfirmPath path, Long userId, Long paymentId) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        given(paymentGateway.verifyWebhookBasicValidation(any(), any())).willReturn(true);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+        switch (path) {
+            case CLIENT -> paymentCommandService.completePayment(userId, paymentId, "imp_1");
+            case WEBHOOK ->
+                paymentCommandService.processWebhook(
+                        new HttpHeaders(),
+                        "{\"imp_uid\":\"imp_1\",\"merchant_uid\":\"" + sessionId(paymentId)
+                                + "\",\"status\":\"paid\"}");
+            case RECONCILIATION -> {
+                createdMinutesAgo(paymentId, 6);
+                paymentReconciliationService.reconcilePendingPayments();
+            }
+            case EXPIRED_RECONCILIATION -> {
+                createdMinutesAgo(paymentId, 25 * 60);
+                paymentReconciliationService.reconcilePendingPayments();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfirmPath.class)
+    @DisplayName("이용 중인 멤버십과 다른 플랜을 또 결제하면 어느 경로로 확정돼도 구독은 그대로이고 한 번만 전액 환불된다")
+    void otherPlanPayment_isRefunded(ConfirmPath path) {
+        Long userId = subscriber("other-plan@example.com");
+        Long paymentId = openCheckout(userId, premium);
+        Map<String, Object> before = subscription(userId);
+        List<String> claimAtRefundCall = new ArrayList<>();
+        givenRefund(() -> claimAtRefundCall.add(refundClaimStatus(paymentId)));
+
+        Throwable first = catchThrowable(() -> confirmCheckout(path, userId, paymentId));
+        Throwable second = catchThrowable(() -> confirmCheckout(path, userId, paymentId));
+
+        assertThat(claimAtRefundCall).as("환불 호출 시점에 커밋돼 있는 시도 기록").containsExactly("CLAIMED");
+        verify(paymentGateway).issueRefund("imp_1", prorationAmount(paymentId));
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(receipts()).isZero();
+        verify(paymentGateway, never()).hasBillingKey(any());
+        if (path == ConfirmPath.CLIENT) {
+            assertRefundConflict(first);
+            assertRefundConflict(second);
+        } else {
+            assertThat(first).isNull();
+            assertThat(second).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("프리미엄을 이용하는 동안 베이직을 결제해도 프리미엄 기간이 늘지 않고 전액 환불된다")
+    void cheaperPlanPayment_doesNotExtendPremium() {
+        Long userId = subscriber("cheaper-plan@example.com", premium);
+        Long paymentId = openCheckout(userId, basic);
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {});
+
+        assertRefundConflict(catchThrowable(() -> confirmCheckout(ConfirmPath.CLIENT, userId, paymentId)));
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfirmPath.class)
+    @DisplayName("이용 중인 멤버십과 같은 플랜을 또 결제하면 환불하지 않고 한 달 연장한다")
+    void samePlanPayment_extends(ConfirmPath path) {
+        Long userId = subscriber("same-plan@example.com");
+        LocalDateTime before = endAt(userId);
+        Long paymentId = openCheckout(userId, basic);
+
+        confirmCheckout(path, userId, paymentId);
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
+        assertThat(endAt(userId)).isEqualTo(before.plusMonths(1));
+        assertThat(receipts()).isEqualTo(1);
+        verify(paymentGateway, never()).issueRefund(any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("다른 플랜 결제의 확정이 동시에 여러 번 와도 환불은 한 번뿐이고 구독은 그대로다")
+    void concurrentConfirmsOfOtherPlanPayment_refundOnce() throws Exception {
+        Long userId = subscriber("other-plan-race@example.com");
+        Long paymentId = openCheckout(userId, premium);
+        createdMinutesAgo(paymentId, 6);
+        Map<String, Object> before = subscription(userId);
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<Throwable>> confirms = new TransactionTemplate(transactionManager).execute(tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM payments WHERE id = ? FOR UPDATE", paymentId);
+                List<Future<Throwable>> started = new ArrayList<>();
+                Runnable client = () -> paymentCommandService.completePayment(userId, paymentId, "imp_1");
+                for (Runnable confirm : List.<Runnable>of(
+                        client,
+                        client,
+                        () -> webhook(paymentId, PaymentStatus.SUCCEEDED),
+                        () -> paymentCommandService.reconcilePending(paymentId))) {
+                    started.add(pool.submit(() -> catchThrowable(confirm::run)));
+                }
+                awaitLockWaiters(4);
+                return started;
+            });
+            assertRefundConflict(confirms.get(0).get(20, TimeUnit.SECONDS));
+            assertRefundConflict(confirms.get(1).get(20, TimeUnit.SECONDS));
+            assertThat(confirms.get(2).get(20, TimeUnit.SECONDS)).isNull();
+            assertThat(confirms.get(3).get(20, TimeUnit.SECONDS)).isNull();
+        } finally {
+            pool.shutdownNow();
+        }
+        // webhook() 은 상태 반영까지만 부르므로, 그쪽이 먼저 확정했으면 환불은 대사가 이어받는다
+        staleRefundClaims();
+        given(paymentGateway.findRefundStatus("imp_1", sessionId(paymentId)))
+                .willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        assertThat(refunds).hasValue(1);
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(receipts()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("재검증하는 동안 대사가 다른 플랜 결제의 환불까지 끝내면 다시 지급하지 않고 환불 안내를 돌려준다")
+    void otherPlanPaymentRefundedDuringVerification_isNotProvisioned(boolean verified) {
+        Long userId = subscriber("other-plan-verify@example.com");
+        Long paymentId = openCheckout(userId, premium);
+        createdMinutesAgo(paymentId, 6);
+        Map<String, Object> before = subscription(userId);
+        givenGatewayRecord(PaymentGateway.ReconcileStatus.PAID, prorationAmount(paymentId));
+        givenRefund(() -> {});
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willAnswer(invocation -> {
+            paymentReconciliationService.reconcilePendingPayments();
+            return verified; // 취소가 반영된 뒤에 조회했으면 false
+        });
+
+        Throwable thrown = catchThrowable(() -> paymentCommandService.completePayment(userId, paymentId, "imp_1"));
+
+        assertRefundConflict(thrown);
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(receipts()).isZero();
+        verify(paymentGateway, times(1)).issueRefund(any(), anyLong());
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PaymentGateway.RefundStatus.class,
+            names = {"NOT_REFUNDED", "REFUNDED"})
+    @DisplayName("다른 플랜 결제의 환불 결과를 모르면 다시 확정해도 환불을 또 부르지 않고, 대사가 끝까지 마무리한다")
+    void unsettledOtherPlanRefund_isFinishedByReconciliation(PaymentGateway.RefundStatus actual) {
+        Long userId = subscriber("other-plan-timeout@example.com");
+        Long paymentId = openCheckout(userId, premium);
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+
+        assertRefundConflict(catchThrowable(() -> confirmCheckout(ConfirmPath.CLIENT, userId, paymentId)));
+        assertRefundConflict(catchThrowable(() -> confirmCheckout(ConfirmPath.CLIENT, userId, paymentId)));
+        Throwable userRefund = catchThrowable(() -> paymentCommandService.refundIfEligible(userId, paymentId));
+
+        assertThat(((ResponseStatusException) userRefund).getStatusCode().value())
+                .isEqualTo(409);
+        verify(paymentGateway, times(1)).issueRefund(any(), anyLong());
+        assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
+        AtomicInteger refunds = new AtomicInteger();
+        givenRefund(refunds::incrementAndGet);
+        staleRefundClaims();
+        given(paymentGateway.findRefundStatus("imp_1", sessionId(paymentId))).willReturn(actual);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        assertThat(refunds).hasValue(actual == PaymentGateway.RefundStatus.NOT_REFUNDED ? 1 : 0);
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(subscription(userId)).isEqualTo(before);
+        assertThat(receipts()).isZero();
+    }
+
+    @Test
+    @DisplayName("다른 플랜 결제를 확정한 직후 앱이 죽어 환불을 부르지 못해도 대사가 환불한다")
+    void otherPlanRefundSurvivesCrashAfterCommit() {
+        Long userId = subscriber("other-plan-crash@example.com");
+        Long paymentId = openCheckout(userId, premium);
+        Map<String, Object> before = subscription(userId);
+        givenRefund(() -> {});
+
+        paymentCommandService.confirmSucceeded(paymentId, "imp_1", null, LocalDateTime.now()); // 확정 커밋까지만
+        staleRefundClaims();
+        given(paymentGateway.findRefundStatus("imp_1", sessionId(paymentId)))
+                .willReturn(PaymentGateway.RefundStatus.NOT_REFUNDED);
+        paymentReconciliationService.reconcileStaleRefundClaims();
+
+        verify(paymentGateway, times(1)).issueRefund("imp_1", prorationAmount(paymentId));
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
         assertThat(subscription(userId)).isEqualTo(before);
     }
 
@@ -1025,6 +1317,131 @@ class SubscriptionSettlementTest {
     }
 
     @Test
+    @DisplayName("프리미엄 요금으로 갱신된 달은 지난달 차액을 환불해도 프리미엄이다")
+    void refundingProrationAfterRenewal_keepsPlan() {
+        Long userId = subscriber("refund-after-renewal@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        expire(userId);
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("SUCCEEDED");
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("다시 낸 차액으로 얻은 프리미엄은 예전 차액을 환불해도 남고, 그 차액까지 환불하면 베이직으로 돌아간다")
+    void refundingOldProrationAfterSecondUpgrade_keepsPlan() {
+        Long userId = subscriber("refund-old-upgrade@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        completeProration(userId, first, "imp_1");
+        scheduleDowngrade(userId);
+        expire(userId);
+        recurringBillingService.runRecurringBilling();
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(basic);
+        Long second = prorationCheckout(userId, KEY_2);
+        completeProration(userId, second, "imp_2");
+
+        refundByUser(userId, first);
+        assertThat(planCode(userId)).isEqualTo(premium);
+
+        refundByUser(userId, second);
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("구독이 끝난 뒤 새로 산 프리미엄은 예전 차액을 환불해도 프리미엄이다")
+    void refundingOldProrationAfterNewCheckout_keepsPlan() {
+        Long userId = subscriber("refund-after-repurchase@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        membershipCommandService.cancel(userId, null);
+        expire(userId);
+        confirmCheckout(ConfirmPath.CLIENT, userId, openCheckout(userId, premium));
+        assertThat(subscriptionRows(userId)).as("재현 전제: 새 구독").isEqualTo(2);
+
+        refundByUser(userId, proration);
+
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT p.code FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = ?"
+                                + " ORDER BY s.start_at DESC LIMIT 1",
+                        String.class,
+                        userId))
+                .isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("프리미엄 요금의 재청구 결과를 아직 모르면 차액을 환불해도 플랜을 낮추지 않는다")
+    void refundingProrationWhileRebillIsPending_keepsPlan() {
+        Long userId = subscriber("refund-pending-rebill@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        pendingRebill(userId);
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @Test
+    @DisplayName("차액보다 먼저 낸 결제나 먼저 시작한 재청구는 차액 환불로 플랜을 되돌리는 것을 막지 않는다")
+    void paymentsBeforeProration_doNotKeepPlan() {
+        Long userId = subscriber("refund-earlier-payments@example.com");
+        checkoutPayment(userId, "SUCCEEDED");
+        pendingRebill(userId);
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        assertThat(planCode(userId)).as("재현 전제").isEqualTo(premium);
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("구독에 반영하지 않고 환불하는 결제는 환불이 끝나기 전에도 세지 않아, 첫 차액을 환불하면 베이직으로 돌아간다")
+    void unappliedPaymentAfterProration_doesNotKeepPlan(boolean duplicateProration) {
+        Long userId = subscriber("refund-with-unapplied@example.com");
+        Long first = prorationCheckout(userId, KEY_1);
+        Long later = duplicateProration ? prorationCheckout(userId, KEY_2) : openCheckout(userId, basic);
+        completeProration(userId, first, "imp_1");
+        givenRefund(() -> {
+            throw new IllegalStateException("read timed out");
+        });
+        if (duplicateProration) {
+            completeProration(userId, later, "imp_2");
+        } else {
+            assertRefundConflict(catchThrowable(() -> confirmCheckout(ConfirmPath.CLIENT, userId, later)));
+        }
+        assertThat(paymentStatus(later)).as("재현 전제").isEqualTo("SUCCEEDED");
+
+        refundByUser(userId, first);
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    /** 사용자가 환불을 요청해 결제사가 접수했다 */
+    private void refundByUser(Long userId, Long paymentId) {
+        givenRefund(() -> {});
+        paymentCommandService.refundIfEligible(userId, paymentId);
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+    }
+
+    /** 이용 기간이 남은 채 청구일이 와서 재청구했지만 결제사 응답을 받지 못했다 */
+    private void pendingRebill(Long userId) {
+        jdbcTemplate.update(
+                "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
+                LocalDateTime.now().minusMinutes(1),
+                userId);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
+    }
+
+    @Test
     @DisplayName("관리자 보정은 다른 결제로 낸 기간이 남은 구독과 차액만 환불된 구독을 해지하지 않는다")
     void adminRepair_keepsSubscriptionStillPaidFor() {
         Long partlyRefunded = subscriber("admin-partial@example.com");
@@ -1041,6 +1458,72 @@ class SubscriptionSettlementTest {
 
         assertThat(subscription(partlyRefunded).get("status")).isEqualTo("ACTIVE");
         assertThat(subscription(prorationRefunded).get("status")).isEqualTo("ACTIVE");
+    }
+
+    // ===== 다른 사용자의 해지 키와 환불 =====
+
+    @Test
+    @DisplayName("다른 사용자의 해지 키가 환불 키와 같은 문자열이어도 환불되고, 같은 환불을 다시 요청해도 한 번만 나간다")
+    void othersCancelKeyDoesNotBlockRefund() {
+        Long ownerId = subscriber("refund-owner@example.com");
+        Long paymentId = checkoutPayment(ownerId, "SUCCEEDED");
+        givenRefund(() -> {});
+        membershipCommandService.cancel(
+                subscriber("refund-other@example.com"), cancelRequest("payment.refund:" + paymentId));
+
+        paymentCommandService.refundIfEligible(ownerId, paymentId);
+        Throwable again = catchThrowable(() -> paymentCommandService.refundIfEligible(ownerId, paymentId));
+
+        assertThat(paymentStatus(paymentId)).isEqualTo("REFUNDED");
+        assertThat(refundClaimStatus(paymentId)).isEqualTo("CONFIRMED");
+        assertThat(again).isInstanceOf(ResponseStatusException.class);
+        verify(paymentGateway, times(1)).issueRefund("imp_1", BASIC_PRICE);
+    }
+
+    @Test
+    @DisplayName("다른 사용자의 해지 키가 환불 키와 같은 문자열이어도 두 번 낸 차액은 환불된다")
+    void othersCancelKeyDoesNotBlockDuplicateProrationRefund() {
+        Long ownerId = subscriber("duplicate-owner@example.com");
+        Long first = prorationCheckout(ownerId, KEY_1);
+        Long second = prorationCheckout(ownerId, KEY_2);
+        completeProration(ownerId, first, "imp_1");
+        givenRefund(() -> {});
+        membershipCommandService.cancel(
+                subscriber("duplicate-other@example.com"), cancelRequest("payment.refund:" + second));
+
+        completeProration(ownerId, second, "imp_2");
+
+        assertThat(paymentStatus(second)).isEqualTo("REFUNDED");
+    }
+
+    @Test
+    @DisplayName("두 사용자가 같은 해지 키를 보내도 각자의 구독이 해지 예약된다")
+    void sameCancelKeyOfTwoUsers_cancelsBoth() {
+        Long first = subscriber("same-key-1@example.com");
+        Long second = subscriber("same-key-2@example.com");
+
+        membershipCommandService.cancel(first, cancelRequest(KEY_1));
+        membershipCommandService.cancel(second, cancelRequest(KEY_1));
+
+        assertThat(subscription(first).get("cancel_at_period_end")).isEqualTo(true);
+        assertThat(subscription(second).get("cancel_at_period_end")).isEqualTo(true);
+    }
+
+    @Test
+    @DisplayName("해지 키는 150자까지 받고, 넘으면 400 이며 구독을 바꾸지 않는다")
+    void cancelKeyLengthIsLimited() {
+        Long userId = subscriber("long-key@example.com");
+        Map<String, Object> before = subscription(userId);
+
+        Throwable tooLong =
+                catchThrowable(() -> membershipCommandService.cancel(userId, cancelRequest("k".repeat(151))));
+
+        assertThat(tooLong).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) tooLong).getStatusCode().value()).isEqualTo(400);
+        assertThat(subscription(userId)).isEqualTo(before);
+
+        membershipCommandService.cancel(userId, cancelRequest("k".repeat(150)));
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
     }
 
     // ===== 만료 직후 재결제 =====
@@ -1098,12 +1581,16 @@ class SubscriptionSettlementTest {
 
     /** 결제수단이 있고 기본 플랜을 1개월 구독 중인 사용자 */
     private Long subscriber(String email) {
+        return subscriber(email, basic);
+    }
+
+    private Long subscriber(String email, String planCode) {
         User user = userRepository.save(User.createLocalUser(email, "encoded", "테스터"));
         PaymentMethod method = PaymentMethod.createPaymentMethod(
                 user, PaymentProvider.IMPORT, PaymentMethodType.KAKAO_PAY, "cuid_" + email);
         method.applyListingOptions(true, 1, null);
         paymentMethodRepository.save(method);
-        subscribe(user.getId(), basic);
+        subscribe(user.getId(), planCode);
         return user.getId();
     }
 
@@ -1185,11 +1672,28 @@ class SubscriptionSettlementTest {
     /** 차액 결제창을 열고 확정 요청 없이 대사 대상 시각(5분)을 넘긴 상태 */
     private Long abandonedProrationCheckout(Long userId) {
         Long paymentId = prorationCheckout(userId);
+        createdMinutesAgo(paymentId, 6);
+        return paymentId;
+    }
+
+    private void createdMinutesAgo(Long paymentId, int minutes) {
         jdbcTemplate.update(
                 "UPDATE payments SET created_at = ? WHERE id = ?",
-                LocalDateTime.now().minusMinutes(6),
+                LocalDateTime.now().minusMinutes(minutes),
                 paymentId);
-        return paymentId;
+    }
+
+    /** 확정되지 못한 환불 시도를 대사 대상 시각(10분)보다 오래된 것으로 만든다 */
+    private void staleRefundClaims() {
+        jdbcTemplate.update(
+                "UPDATE idempotency_keys SET created_at = ? WHERE status = 'CLAIMED'",
+                LocalDateTime.now().minusMinutes(11));
+    }
+
+    private void assertRefundConflict(Throwable thrown) {
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) thrown).getStatusCode().value()).isEqualTo(409);
+        assertThat(((ResponseStatusException) thrown).getReason()).contains("전액 환불");
     }
 
     /** 결제사 역조회가 돌려줄 결제 기록 */
@@ -1227,6 +1731,20 @@ class SubscriptionSettlementTest {
         return ((ResponseStatusException) thrown).getStatusCode().value();
     }
 
+    /** 결제사 재검증을 통과하는 결제를 일반 결제 확정으로 보냈을 때의 응답 상태 */
+    private int checkoutConfirmStatus(Long userId, Long paymentId) {
+        given(paymentGateway.verifyPayment(any(), any(), anyLong())).willReturn(true);
+        Throwable thrown = catchThrowable(() -> paymentCommandService.completePayment(userId, paymentId, "imp_1"));
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        return ((ResponseStatusException) thrown).getStatusCode().value();
+    }
+
+    private MembershipCancelMembershipRequestDto cancelRequest(String key) {
+        MembershipCancelMembershipRequestDto request = new MembershipCancelMembershipRequestDto();
+        request.idempotencyKey = key;
+        return request;
+    }
+
     private void assertRefundNotice(Map<String, Object> response, Long paymentId) {
         assertThat(response).containsEntry("success", false).containsEntry("paymentId", paymentId);
         assertThat((String) response.get("errorMessage")).contains("전액 환불");
@@ -1262,6 +1780,23 @@ class SubscriptionSettlementTest {
 
     private long prorationAmount(Long paymentId) {
         return jdbcTemplate.queryForObject("SELECT price_amount FROM payments WHERE id = ?", Long.class, paymentId);
+    }
+
+    /** 결제창이 열려 있는 체크아웃 결제. 구독이 있으면 체크아웃 API 는 막히므로 구독 전에 연 결제창을 행으로 만든다. */
+    private Long openCheckout(Long userId, String planCode) {
+        return jdbcTemplate.queryForObject(
+                """
+                INSERT INTO payments (user_id, plan_id, provider, provider_session_id,
+                                      price_amount, price_currency, status, created_at, updated_at)
+                SELECT ?, id, 'IMPORT', 'order_' || nextval('payments_id_seq'), price_monthly_vat_included, 'KRW', 'PENDING', ?, ?
+                  FROM plans WHERE code = ?
+                RETURNING id
+                """,
+                Long.class,
+                userId,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                planCode);
     }
 
     /** 기본 플랜 체크아웃 결제 행 */
@@ -1333,6 +1868,11 @@ class SubscriptionSettlementTest {
 
     private String paymentStatus(Long paymentId) {
         return jdbcTemplate.queryForObject("SELECT status FROM payments WHERE id = ?", String.class, paymentId);
+    }
+
+    private String sessionId(Long paymentId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT provider_session_id FROM payments WHERE id = ?", String.class, paymentId);
     }
 
     /** 사용자의 유일한 구독 행. 행이 둘 이상이면 예외로 실패한다. */

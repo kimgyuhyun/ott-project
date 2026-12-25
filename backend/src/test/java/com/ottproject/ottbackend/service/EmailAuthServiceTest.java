@@ -241,7 +241,7 @@ class EmailAuthServiceTest {
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("현재 비밀번호가 올바르지 않습니다");
         // 핵심: 세션만 탈취한 공격자가 현재 비번 없이 계정을 영구 탈취하지 못해야 한다
-        verify(userService, never()).saveUser(any());
+        verify(userService, never()).updateUser(any());
         assertThat(user.getPassword()).isEqualTo("encoded-pw");
     }
 
@@ -257,7 +257,8 @@ class EmailAuthServiceTest {
 
         // 평문이 그대로 들어가면 안 된다
         assertThat(user.getPassword()).isEqualTo("encoded-new-pw");
-        verify(userService).saveUser(user);
+        // saveUser 는 비밀번호를 한 번 더 암호화하므로 이미 암호화한 값에는 쓰지 않는다
+        verify(userService).updateUser(user);
     }
 
     @Test
