@@ -9,6 +9,7 @@ import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -61,9 +62,9 @@ public class ReviewCommentsController { // 댓글 목록/대댓글/작성 담당
             @RequestParam(defaultValue = "0") int page, // 페이지 번호(0-base)
             @RequestParam(defaultValue = "10") int size, // 페이지 크기
             @RequestParam(defaultValue = "latest") String sort, // latest|best
-            HttpSession session // 세션(선택 로그인)
+            HttpServletRequest request // 세션(선택 로그인). 비로그인이면 세션을 만들지 않는다
             ) {
-        Long currentUserId = securityUtil.getCurrentUserIdOrNull(session); // 로그인 시 사용자 ID, 아니면 null
+        Long currentUserId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 로그인 시 사용자 ID, 아니면 null
         return ResponseEntity.ok(
                 reviewCommentsService.listByReview(reviewId, currentUserId, page, size, sort)); // 서비스 위임
     }
@@ -140,9 +141,9 @@ public class ReviewCommentsController { // 댓글 목록/대댓글/작성 담당
     public ResponseEntity<List<ReviewCommentsResponseDto>> replies( // 대댓글 목록(플랫)
             @Parameter(description = "리뷰 ID") @PathVariable Long reviewId, // 클래스 레벨 경로 변수 매핑
             @Parameter(description = "댓글 ID") @PathVariable Long commentId, // 경로변수: 부모댓글 ID
-            HttpSession session // 세션(선택 로그인)
+            HttpServletRequest request // 세션(선택 로그인). 비로그인이면 세션을 만들지 않는다
             ) {
-        Long currentUserId = securityUtil.getCurrentUserIdOrNull(session); // 로그인 시 ID, 아니면 null
+        Long currentUserId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 로그인 시 ID, 아니면 null
         return ResponseEntity.ok(reviewCommentsService.listReplies(commentId, currentUserId)); // 200 OK + 리스트
     }
 

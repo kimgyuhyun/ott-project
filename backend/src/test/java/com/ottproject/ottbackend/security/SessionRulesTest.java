@@ -6,25 +6,48 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 
 import com.ottproject.ottbackend.config.SecurityConfig;
+import com.ottproject.ottbackend.controller.AnimeController;
 import com.ottproject.ottbackend.controller.EmailAuthController;
+import com.ottproject.ottbackend.controller.EpisodeCommentsController;
+import com.ottproject.ottbackend.controller.FavoriteAnimeController;
+import com.ottproject.ottbackend.controller.PlayerSkipController;
+import com.ottproject.ottbackend.controller.RatingController;
+import com.ottproject.ottbackend.controller.ReviewCommentsController;
+import com.ottproject.ottbackend.controller.ReviewsController;
+import com.ottproject.ottbackend.controller.SearchController;
 import com.ottproject.ottbackend.controller.SocialAuthController;
 import com.ottproject.ottbackend.controller.WebSliceTestSupport;
+import com.ottproject.ottbackend.dto.AnimeDetailDto;
 import com.ottproject.ottbackend.dto.UserResponseDto;
 import com.ottproject.ottbackend.entity.User;
+import com.ottproject.ottbackend.enums.SkipType;
 import com.ottproject.ottbackend.enums.UserRole;
 import com.ottproject.ottbackend.handler.OAuth2AuthFailureHandler;
 import com.ottproject.ottbackend.handler.OAuth2AuthSuccessHandler;
 import com.ottproject.ottbackend.repository.UserRepository;
+import com.ottproject.ottbackend.service.AnimeCacheService;
+import com.ottproject.ottbackend.service.AnimeQueryService;
 import com.ottproject.ottbackend.service.AuthEventService;
 import com.ottproject.ottbackend.service.EmailAuthService;
+import com.ottproject.ottbackend.service.EpisodeCommentsService;
+import com.ottproject.ottbackend.service.FavoriteAnimeService;
 import com.ottproject.ottbackend.service.LocalUserDetailsService;
 import com.ottproject.ottbackend.service.LoginAttemptService;
 import com.ottproject.ottbackend.service.OAuth2UserService;
+import com.ottproject.ottbackend.service.PersonalizedRecommendationService;
+import com.ottproject.ottbackend.service.PlayerService;
+import com.ottproject.ottbackend.service.RatingService;
+import com.ottproject.ottbackend.service.RecentSearchService;
+import com.ottproject.ottbackend.service.ReviewCommentsService;
+import com.ottproject.ottbackend.service.ReviewsService;
+import com.ottproject.ottbackend.service.SearchService;
 import com.ottproject.ottbackend.service.TurnstileVerifier;
 import com.ottproject.ottbackend.service.UserProfileService;
 import com.ottproject.ottbackend.service.VerificationEmailService;
@@ -41,6 +64,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
@@ -48,8 +75,11 @@ import org.springframework.boot.autoconfigure.session.SessionAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.serializer.JdkSerializationRedisSerializer;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -65,6 +95,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -78,13 +109,27 @@ import org.testcontainers.utility.DockerImageName;
  * - 로그인하고 24시간이 지난 세션은 요청이 계속 와도 끝난다. 이메일 로그인과 소셜 로그인이 같다.
  * - 그래서 사용자별 세션 목록(로그인 때만 24시간으로 갱신)이 세션보다 먼저 사라지지 않고,
  *   비밀번호 변경과 "모든 기기에서 로그아웃"이 그 사용자의 세션을 빠짐없이 끊는다.
+ * - 로그인하지 않은 요청은 빈 세션을 Redis 에 남기지 않는다.
+ * - 비로그인 최근 검색어는 서버가 만든 모양의 번호로만 저장되고 7일 뒤 지워진다.
  * - 회원가입은 그 이메일의 인증코드를 확인한 브라우저(세션)에서만 된다.
  *
  * 세션 만료와 목록은 필터·Spring Session·Redis 의 만료가 맞물려 정해지므로 목으로는 확인되지 않는다.
  * 요청 사이의 상태는 Redis 와 쿠키에만 있어, 앱 인스턴스가 둘일 때와 조건이 같다.
  * 서비스와 소셜 제공자만 목이다.
  */
-@WebMvcTest(controllers = {EmailAuthController.class, SocialAuthController.class})
+@WebMvcTest(
+        controllers = {
+            EmailAuthController.class,
+            SocialAuthController.class,
+            AnimeController.class,
+            FavoriteAnimeController.class,
+            ReviewsController.class,
+            ReviewCommentsController.class,
+            EpisodeCommentsController.class,
+            PlayerSkipController.class,
+            RatingController.class,
+            SearchController.class
+        })
 @ImportAutoConfiguration({RedisAutoConfiguration.class, SessionAutoConfiguration.class})
 @Import({
     SecurityConfig.class,
@@ -92,6 +137,7 @@ import org.testcontainers.utility.DockerImageName;
     SecurityUtil.class,
     UserSessionRegistry.class,
     OAuth2AuthSuccessHandler.class,
+    RecentSearchService.class,
     WebSliceTestSupport.class
 })
 @TestPropertySource(
@@ -162,6 +208,39 @@ class SessionRulesTest {
 
     @MockitoBean
     private UserRepository userRepository;
+
+    @MockitoBean
+    private RedisTemplate<String, Object> objectRedisTemplate;
+
+    @MockitoBean
+    private AnimeQueryService animeQueryService;
+
+    @MockitoBean
+    private PersonalizedRecommendationService personalizedRecommendationService;
+
+    @MockitoBean
+    private AnimeCacheService animeCacheService;
+
+    @MockitoBean
+    private FavoriteAnimeService favoriteAnimeService;
+
+    @MockitoBean
+    private ReviewsService reviewsService;
+
+    @MockitoBean
+    private ReviewCommentsService reviewCommentsService;
+
+    @MockitoBean
+    private EpisodeCommentsService episodeCommentsService;
+
+    @MockitoBean
+    private PlayerService playerService;
+
+    @MockitoBean
+    private RatingService ratingService;
+
+    @MockitoBean
+    private SearchService searchService;
 
     @BeforeEach
     void setUp() {
@@ -335,7 +414,168 @@ class SessionRulesTest {
         assertThat(isLoggedIn(phone)).isFalse();
     }
 
+    // ===== 빈 세션 =====
+
+    /** 로그인하지 않아도 보안 규칙을 통과하고, 로그인했으면 사용자를 확인하는 주소 */
+    private static final List<String> OPTIONAL_LOGIN_ENDPOINTS = List.of(
+            "GET /api/anime/1",
+            "GET /api/anime/1/detail",
+            "GET /api/anime/1/reviews",
+            "GET /api/reviews/1/comments",
+            "GET /api/reviews/1/comments/2/replies",
+            "GET /api/episodes/1/comments",
+            "GET /api/episodes/1/comments/2/replies",
+            "POST /api/episodes/1/skips/track",
+            "GET /api/anime/1/ratings/me",
+            "DELETE /api/auth/withdraw",
+            "PUT /api/auth/settings/change-password",
+            "POST /api/auth/logout",
+            "GET /api/search/recent",
+            "GET /api/oauth2/user-info");
+
+    static List<String> optionalLoginEndpoints() {
+        return OPTIONAL_LOGIN_ENDPOINTS;
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("optionalLoginEndpoints")
+    @DisplayName("로그인하지 않은 요청은 세션을 만들지 않는다")
+    void anonymousRequestLeavesNoSession(String endpoint) throws Exception {
+        MockHttpServletResponse response =
+                mvc.perform(call(endpoint)).andReturn().getResponse();
+
+        assertThat(response.getStatus()).isLessThan(500);
+        assertThat(sessionKeys()).as("%s 뒤 Redis 에 남은 세션", endpoint).isEmpty();
+    }
+
+    @Test
+    @DisplayName("실패한 로그인은 세션을 만들지 않는다")
+    void failedLoginLeavesNoSession() throws Exception {
+        given(emailAuthService.login(anyString(), anyString()))
+                .willThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "비밀번호 불일치"));
+        assertThat(status(loginRequest())).as("비밀번호가 틀림").isEqualTo(401);
+
+        given(loginAttemptService.tryAcquireAttempt(anyString())).willReturn(false);
+        assertThat(status(loginRequest())).as("이번 시도로 상한을 넘김").isEqualTo(429);
+
+        given(loginAttemptService.isBlocked(anyString())).willReturn(true);
+        assertThat(status(loginRequest())).as("이미 잠김").isEqualTo(429);
+
+        assertThat(sessionKeys()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("로그인한 사람의 조회와 기록에는 그 사용자가 넘어간다")
+    void loggedInRequestCarriesUser() throws Exception {
+        Cookie session = loginByEmail();
+        given(animeCacheService.getDetailPublic(1L)).willReturn(new AnimeDetailDto());
+
+        for (String endpoint : OPTIONAL_LOGIN_ENDPOINTS.subList(0, 9)) {
+            assertThat(status(call(endpoint).cookie(session))).as(endpoint).isLessThan(500);
+        }
+
+        verify(favoriteAnimeService).isFavorited(1L, USER_ID);
+        verify(animeQueryService).detail(1L, USER_ID);
+        verify(reviewsService).list(1L, USER_ID, "latest", 0, 10);
+        verify(reviewCommentsService).listByReview(1L, USER_ID, 0, 10, "latest");
+        verify(reviewCommentsService).listReplies(2L, USER_ID);
+        verify(episodeCommentsService).listByEpisode(1L, USER_ID, 0, 10, "latest");
+        verify(episodeCommentsService).listReplies(2L, USER_ID);
+        verify(playerService).trackUsage(USER_ID, 1L, SkipType.INTRO, 3);
+        verify(ratingService).getUserRating(USER_ID, 1L);
+    }
+
+    // ===== 비로그인 최근 검색어 =====
+
+    @Test
+    @DisplayName("서버가 만든 모양의 번호는 그대로 쓰고, 검색어는 7일 뒤 지워진다")
+    void keepsWellFormedAnonIdForSevenDays() throws Exception {
+        Cookie anonId = new Cookie("anonId", "AbCdEf0123456789_-xyZQ");
+
+        MockHttpServletResponse added =
+                mvc.perform(addRecentSearch().cookie(anonId)).andReturn().getResponse();
+
+        assertThat(added.getStatus()).isEqualTo(200);
+        assertThat(added.getCookie("anonId")).as("새로 발급한 번호").isNull();
+        String key = "ott:recent-search:v1:anon:" + anonId.getValue();
+        assertRetention(key, Duration.ofDays(7));
+
+        redisTemplate.expire(key, Duration.ofMinutes(1));
+        assertThat(status(get("/api/search/recent").cookie(anonId))).isEqualTo(200);
+        assertRetention(key, Duration.ofDays(7));
+
+        redisTemplate.expire(key, Duration.ofMinutes(1));
+        assertThat(status(delete("/api/search/recent").param("term", "없는 검색어").cookie(anonId)))
+                .isEqualTo(200);
+        assertRetention(key, Duration.ofDays(7));
+    }
+
+    @Test
+    @DisplayName("로그인한 사람의 최근 검색어는 30일 동안 남는다")
+    void keepsMemberSearchesForThirtyDays() throws Exception {
+        assertThat(status(addRecentSearch().cookie(loginByEmail()))).isEqualTo(200);
+
+        assertRetention("ott:recent-search:v1:user:" + USER_ID, Duration.ofDays(30));
+    }
+
+    @ParameterizedTest(name = "[{index}]")
+    @NullSource
+    @ValueSource(
+            strings = {
+                "a",
+                "AbCdEf0123456789_-xyZ",
+                "AbCdEf0123456789_-xyZQQ",
+                "AbCdEf0123456789:*xyZQ",
+                "AbCdEf0123456789_-xyZQAbCdEf0123456789_-xyZQAbCdEf0123456789_-xyZQ"
+            })
+    @DisplayName("번호가 없거나 모양이 다르면 새 번호를 발급해 그 번호로 저장한다")
+    void replacesMalformedAnonId(String value) throws Exception {
+        MockHttpServletRequestBuilder request = addRecentSearch();
+        if (value != null) {
+            request.cookie(new Cookie("anonId", value));
+        }
+
+        MockHttpServletResponse response = mvc.perform(request).andReturn().getResponse();
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(response.getCookie("anonId")).as("새로 발급한 번호").isNotNull();
+        String issued = response.getCookie("anonId").getValue();
+        assertThat(redisTemplate.keys("ott:recent-search:v1:*")).containsExactly("ott:recent-search:v1:anon:" + issued);
+
+        MockHttpServletResponse next = mvc.perform(get("/api/search/recent").cookie(new Cookie("anonId", issued)))
+                .andReturn()
+                .getResponse();
+        assertThat(next.getCookie("anonId")).as("발급한 번호를 다시 보냈을 때").isNull();
+        assertThat(next.getContentAsString(StandardCharsets.UTF_8)).contains("검색어");
+    }
+
     // ===== 도우미 =====
+
+    private static MockHttpServletRequestBuilder call(String endpoint) {
+        String[] parts = endpoint.split(" ");
+        return request(HttpMethod.valueOf(parts[0]), parts[1])
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"INTRO\",\"atSec\":3,"
+                        + "\"currentPassword\":\"old-password\",\"newPassword\":\"new-password\"}");
+    }
+
+    private static MockHttpServletRequestBuilder loginRequest() {
+        return post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"" + EMAIL + "\",\"password\":\"password\"}");
+    }
+
+    private static MockHttpServletRequestBuilder addRecentSearch() {
+        return post("/api/search/recent")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"term\":\"검색어\"}");
+    }
+
+    private void assertRetention(String key, Duration expected) {
+        assertThat(redisTemplate.getExpire(key))
+                .as("%s 의 남은 시간(초)", key)
+                .isBetween(expected.toSeconds() - 60, expected.toSeconds());
+    }
 
     private Cookie verifyEmail(String email, Cookie session) throws Exception {
         given(verificationEmailService.verifyCode(email, "123456")).willReturn(true);
@@ -356,11 +596,8 @@ class SessionRulesTest {
     }
 
     private Cookie loginByEmail() throws Exception {
-        MockHttpServletResponse response = mvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"" + EMAIL + "\",\"password\":\"password\"}"))
-                .andReturn()
-                .getResponse();
+        MockHttpServletResponse response =
+                mvc.perform(loginRequest()).andReturn().getResponse();
         assertThat(response.getStatus()).isEqualTo(200);
         return sessionCookie(response);
     }

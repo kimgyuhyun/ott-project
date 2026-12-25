@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -50,8 +51,9 @@ public class RatingController {
     @ApiResponse(responseCode = "401", description = "인증 필요")
     @GetMapping("/me")
     public ResponseEntity<Double> myRating(
-            @Parameter(description = "애니메이션 ID", required = true) @PathVariable Long aniId, HttpSession session) {
-        Long userId = securityUtil.requireCurrentUserId(session);
+            @Parameter(description = "애니메이션 ID", required = true) @PathVariable Long aniId,
+            HttpServletRequest request) {
+        Long userId = securityUtil.requireCurrentUserId(request.getSession(false)); // 비로그인이면 세션을 만들지 않고 401
         return ResponseEntity.ok(ratingService.getUserRating(userId, aniId));
     }
 

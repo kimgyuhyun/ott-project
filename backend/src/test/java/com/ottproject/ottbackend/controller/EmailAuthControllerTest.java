@@ -87,13 +87,19 @@ class EmailAuthControllerTest {
         request.setNewPassword("new-password");
     }
 
+    private MockHttpServletRequest servletRequest() {
+        MockHttpServletRequest servletRequest = new MockHttpServletRequest();
+        servletRequest.setSession(session);
+        return servletRequest;
+    }
+
     @Test
     @DisplayName("비밀번호 변경이 성공하면 현재 세션을 뺀 다른 세션을 끊는다")
     void revokesOtherSessionsAfterPasswordChange() {
         given(loginAttemptService.tryAcquireAttempt(EMAIL)).willReturn(true);
         given(securityUtil.getCurrentUserIdOrNull(session)).willReturn(USER_ID);
 
-        controller.changePassword(session, request, new BeanPropertyBindingResult(request, "request"));
+        controller.changePassword(servletRequest(), request, new BeanPropertyBindingResult(request, "request"));
 
         verify(emailAuthService).changePassword(EMAIL, "old-password", "new-password");
         verify(userSessionRegistry).revokeOthersKeepingCurrent(USER_ID, session.getId());
@@ -107,8 +113,8 @@ class EmailAuthControllerTest {
                 .given(emailAuthService)
                 .changePassword(anyString(), anyString(), anyString());
 
-        assertThatThrownBy(() ->
-                        controller.changePassword(session, request, new BeanPropertyBindingResult(request, "request")))
+        assertThatThrownBy(() -> controller.changePassword(
+                        servletRequest(), request, new BeanPropertyBindingResult(request, "request")))
                 .isInstanceOf(RuntimeException.class);
 
         verify(userSessionRegistry, never()).revokeOthersKeepingCurrent(any(), any());
@@ -120,9 +126,7 @@ class EmailAuthControllerTest {
         AuthLoginRequestDto login = new AuthLoginRequestDto();
         login.setEmail(EMAIL);
         login.setPassword("wrong-password");
-        MockHttpServletRequest servletRequest = new MockHttpServletRequest();
-        servletRequest.setSession(session);
-        controller.login(login, servletRequest, new MockHttpServletResponse());
+        controller.login(login, servletRequest(), new MockHttpServletResponse());
     }
 
     @Test

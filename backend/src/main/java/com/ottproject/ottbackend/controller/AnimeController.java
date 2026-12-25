@@ -13,7 +13,7 @@ import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -95,8 +95,8 @@ public class AnimeController {
     @ApiResponse(responseCode = "200", description = "조회 성공")
     @GetMapping("/{aniId}")
     public AnimeDetailDto detail(
-            @Parameter(description = "애니 ID", required = true) @PathVariable Long aniId, HttpSession session) {
-        Long userId = securityUtil.getCurrentUserIdOrNull(session);
+            @Parameter(description = "애니 ID", required = true) @PathVariable Long aniId, HttpServletRequest request) {
+        Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 비로그인이면 세션을 만들지 않는다
         AnimeDetailDto dto = animeCacheService.getDetailPublic(aniId); // 공용부는 캐시에서
         if (dto == null) return null; // 작품 없음
         dto.setIsFavorited(favoriteAnimeService.isFavorited(aniId, userId)); // 찜여부는 요청마다 합성(비로그인은 false)

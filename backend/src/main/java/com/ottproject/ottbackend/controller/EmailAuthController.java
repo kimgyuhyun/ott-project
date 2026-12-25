@@ -186,11 +186,7 @@ public class EmailAuthController {
 
         // 로그인 시도 전 잠금 확인: 실패 횟수가 임계치를 넘어 잠긴 계정이면 즉시 거부(무차별 대입 방어)
         if (loginAttemptService.isBlocked(requestDto.getEmail())) {
-            throw accountLocked(
-                    requestDto.getEmail(),
-                    clientIp,
-                    userAgent,
-                    request.getSession().getId());
+            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, currentSessionIdOrNull(request));
         }
 
         // Turnstile(사람 확인): 직전 로그인 실패가 임계치 이상이면 토큰 검증을 요구한다.
@@ -204,11 +200,7 @@ public class EmailAuthController {
         // 비밀번호를 비교하기 전에 시도를 센다. 위의 잠금 확인은 읽기만 해서, 동시에 들어온 요청을 모두 통과시킨다.
         // 사람 확인 뒤에 세야 봇이 토큰 없이 요청만 보내 남의 계정을 잠그지 못한다.
         if (!loginAttemptService.tryAcquireAttempt(requestDto.getEmail())) {
-            throw accountLocked(
-                    requestDto.getEmail(),
-                    clientIp,
-                    userAgent,
-                    request.getSession().getId());
+            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, currentSessionIdOrNull(request));
         }
 
         UserResponseDto responseDto;
@@ -224,7 +216,7 @@ public class EmailAuthController {
                     requestDto.getEmail(),
                     clientIp,
                     userAgent,
-                    request.getSession().getId(),
+                    currentSessionIdOrNull(request),
                     ex.getMessage());
             throw ex;
         }
@@ -288,6 +280,12 @@ public class EmailAuthController {
                 sessionId,
                 "계정 잠금(로그인 실패 횟수 초과)");
         return new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "로그인 시도가 너무 많아 일시적으로 잠겼습니다. 잠시 후 다시 시도해주세요.");
+    }
+
+    /** 실패한 로그인 때문에 빈 세션을 만들지 않는다. 세션이 없으면 감사 로그의 세션 번호는 비워 둔다. */
+    private static String currentSessionIdOrNull(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        return session == null ? null : session.getId();
     }
 
     /**
@@ -421,12 +419,13 @@ public class EmailAuthController {
         @ApiResponse(responseCode = "400", description = "로그인 필요") // Swagger 문서에 표시할 내용들
     })
     @DeleteMapping("/withdraw") // DELETE 요청을 처리하는 엔드포인트 /api/auth/withdraw
-    public ResponseEntity<String> withdraw(HttpSession session, HttpServletRequest request) {
+    public ResponseEntity<String> withdraw(HttpServletRequest request) {
+        HttpSession session = request.getSession(false); // 비로그인이면 세션을 만들지 않는다
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 withdraw 메서드는 ResponseEntity<String) 타입만 반환가능
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
         // 스프링이 자동으로 세션을 찾아서 주입해줌 그게 session 파라미터에 할당됨
-        String userEmail = (String) session.getAttribute("userEmail");
+        String userEmail = session == null ? null : (String) session.getAttribute("userEmail");
         // 로그인시 setAttribute 메서드로 저장할때 Object 타입으로 자동 업캐스팅됨 왜냐하면 value를 Object 타입으로 받기 떄문임
         // 그걸 꺼내서 사용하려면 명시적 다운캐스팅을 해야하고 string으로 다운캐스팅하고 userEmail 변수에 할당한것것
         if (userEmail == null) { // 만약 userEmail이 null이면 실행
@@ -470,7 +469,10 @@ public class EmailAuthController {
     })
     @PutMapping("/settings/change-password") // PUT 요청을 처리하는 엔드포인트 /api/auth/settings/change-password
     public ResponseEntity<String> changePassword(
-            HttpSession session, @Valid @RequestBody ChangePasswordRequestDto requestDto, BindingResult bindingResult) {
+            HttpServletRequest request,
+            @Valid @RequestBody ChangePasswordRequestDto requestDto,
+            BindingResult bindingResult) {
+        HttpSession session = request.getSession(false); // 비로그인이면 세션을 만들지 않는다
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 changePassword 메서드는 ResponseEntity<String) 타입만 반환가능
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
@@ -478,7 +480,7 @@ public class EmailAuthController {
         // @RequestBody는 요청 본문(request body)을 받는 어노테이션이고 요청 본문의 JSON을 ChangePasswordRequestDto 객체로 변환해서
         // 파라미터에 넣어주는 표시임
         // requestDto 파라미터에 위에 설명한 2개의 에너테이션을 부여하고 ChangePasswordRequestDto 타입을 지정해줌
-        String userEmail = (String) session.getAttribute("userEmail");
+        String userEmail = session == null ? null : (String) session.getAttribute("userEmail");
         // 로그인되어있는 세션에서 이메일을 조회해서 userEmail 변수에 할당한것
         if (userEmail == null) { // 만약 userEmail이 null이면 실행
             return ResponseEntity.badRequest().body("로그인이 필요합니다.");

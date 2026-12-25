@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 /**
  * AnimeController.detail 단위 테스트
@@ -65,6 +66,12 @@ class AnimeControllerTest {
 
     private static final Long ANI_ID = 1L;
 
+    private MockHttpServletRequest request() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setSession(session);
+        return request;
+    }
+
     private AnimeDetailDto publicDto() {
         return AnimeDetailDto.builder().aniId(ANI_ID).title("제목").build();
     }
@@ -76,7 +83,7 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, 10L)).willReturn(true);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result).isNotNull();
         assertThat(result.getIsFavorited()).isTrue();
@@ -89,7 +96,7 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, 20L)).willReturn(false);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result.getIsFavorited()).isFalse();
     }
@@ -101,7 +108,7 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, null)).willReturn(false); // 서비스가 null 을 값싼 false 로 처리
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result.getIsFavorited()).isFalse();
         verify(favoriteAnimeService).isFavorited(eq(ANI_ID), eq((Long) null));
@@ -113,7 +120,7 @@ class AnimeControllerTest {
         given(securityUtil.getCurrentUserIdOrNull(session)).willReturn(10L);
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(null);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result).isNull();
         verify(favoriteAnimeService, never()).isFavorited(ANI_ID, 10L);

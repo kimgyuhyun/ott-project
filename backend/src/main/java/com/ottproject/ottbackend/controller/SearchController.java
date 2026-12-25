@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpSession;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -36,6 +37,8 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor // final 필드에 대한 생성자 주입
 @RequestMapping("/api/search") // 공통 URL prefix
 public class SearchController {
+    private static final Pattern ANON_ID_PATTERN = Pattern.compile("[A-Za-z0-9_-]{22}");
+
     private final SearchService searchService; // 검색 서비스 의존성
     private final RecentSearchService recentSearchService; // 최근 검색어 서비스 의존성
     private final SecurityUtil securityUtil; // 보안 유틸 의존성
@@ -142,7 +145,9 @@ public class SearchController {
         Cookie[] cookies = request.getCookies();
         if (cookies != null) {
             for (Cookie cookie : cookies) {
-                if ("anonId".equals(cookie.getName())) {
+                // 이 값은 Redis 키가 된다. 서버가 만든 모양이 아니면 쓰지 않고 새로 발급한다
+                if ("anonId".equals(cookie.getName())
+                        && ANON_ID_PATTERN.matcher(cookie.getValue()).matches()) {
                     return cookie.getValue();
                 }
             }
@@ -160,7 +165,7 @@ public class SearchController {
     }
 
     /**
-     * 익명 사용자 ID 생성 (Base62 26자)
+     * 익명 사용자 ID 생성 (UUID 16바이트를 Base64 URL 로 적은 22자). 프론트 middleware.ts 도 같은 모양으로 만든다
      */
     private String generateAnonId() {
         UUID uuid = UUID.randomUUID();
@@ -173,8 +178,7 @@ public class SearchController {
             bytes[i + 8] = (byte) (leastSigBits >>> 8 * (7 - i));
         }
 
-        String base64 = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        return base64.substring(0, 26); // 26자로 제한
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /**

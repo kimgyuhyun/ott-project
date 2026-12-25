@@ -6,7 +6,7 @@ import com.ottproject.ottbackend.service.PlayerService;
 import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -50,8 +50,11 @@ public class PlayerSkipController { // 스킵 메타
     @ApiResponse(responseCode = "202", description = "기록 접수")
     @PostMapping("/{id}/skips/track") // 스킵 사용 수집
     public ResponseEntity<Void> track(
-            @PathVariable Long id, @Valid @RequestBody SkipUsageRequestDto body, HttpSession session) { // 요청 바디 검증
-        Long userId = securityUtil.getCurrentUserIdOrNull(session); // 로그인 시 사용자 ID, 아니면 null
+            @PathVariable Long id,
+            @Valid @RequestBody SkipUsageRequestDto body,
+            HttpServletRequest request) { // 요청 바디 검증
+        // 로그인 시 사용자 ID, 아니면 null. 비로그인이면 세션을 만들지 않는다
+        Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false));
         playerService.trackUsage(userId, id, body.getType(), body.getAtSec()); // DB 적재
         return ResponseEntity.accepted().build(); // 202 Accepted
     }
