@@ -373,6 +373,33 @@ class EpisodeProgressWritePathTest {
             assertThat(progressRow(episodeId)).containsEntry("hidden_in_recent", true);
             assertThat(progressRow(episodeId)).containsEntry("position_sec", 100); // 기록 자체는 그대로
             assertThat(progressRow(otherEpisodeId)).containsEntry("hidden_in_recent", false);
+            // 숨긴 뒤에 옛 진행률이 반영돼 숨김이 풀리지 않도록 버퍼 값을 먼저 반영한다
+            verify(progressBuffer).persist(userId, List.of(episodeId));
+        }
+
+        @Test
+        @DisplayName("숨긴 작품을 다시 보면 최근본 목록에 돌아온다")
+        void watchingAgainRestoresRecent() {
+            progressQueryMapper.upsertProgressBatch(
+                    List.of(bufferedRow(episodeId, 100, EARLIER), bufferedRow(otherEpisodeId, 200, EARLIER)));
+            progressQueryMapper.updateHiddenInRecent(userId, List.of(episodeId, otherEpisodeId), true);
+
+            progressQueryMapper.upsertProgressBatch(List.of(bufferedRow(episodeId, 130, LATER)));
+            playerService.saveProgress(userId, otherEpisodeId, 230, null);
+
+            assertThat(progressRow(episodeId)).containsEntry("hidden_in_recent", false);
+            assertThat(progressRow(otherEpisodeId)).containsEntry("hidden_in_recent", false);
+        }
+
+        @Test
+        @DisplayName("숨기기 전에 본 진행률이 다시 반영돼도 숨김은 풀리지 않는다")
+        void replayedSnapshotKeepsHidden() {
+            progressQueryMapper.upsertProgressBatch(List.of(bufferedRow(episodeId, 100, EARLIER)));
+            progressQueryMapper.updateHiddenInRecent(userId, List.of(episodeId), true);
+
+            progressQueryMapper.upsertProgressBatch(List.of(bufferedRow(episodeId, 100, EARLIER)));
+
+            assertThat(progressRow(episodeId)).containsEntry("hidden_in_recent", true);
         }
 
         @Test

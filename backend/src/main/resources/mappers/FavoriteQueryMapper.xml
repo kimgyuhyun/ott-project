@@ -37,6 +37,7 @@
         FROM ani_favorites f <!-- 찜 테이블 -->
         JOIN anime a ON a.id = f.ani_id <!-- 작품 조인: FK 변경 -->
         WHERE f.user_id = #{userId} <!-- 사용자 기준 -->
+          AND a.is_active = TRUE <!-- 숨긴 작품 제외. 찜은 남아 있어 다시 공개하면 돌아온다 -->
         ORDER BY
         CASE WHEN #{sort} = 'title' THEN a.title END ASC, <!-- sort=title 이면 제목 오름차순, 아니면 NULL(정렬 영향 없음) -->
         CASE WHEN #{sort} = 'popular' THEN a.is_popular END DESC, <!-- sort=popular 이면 인기 플래그 우선 -->
@@ -48,7 +49,9 @@
     <select id="countFavoriteAnimesByUser" resultType="long"> <!-- 총 개수 -->
         SELECT COUNT(1) <!-- 행 수 -->
         FROM ani_favorites f <!-- 찜 테이블 -->
+        JOIN anime a ON a.id = f.ani_id
         WHERE f.user_id = #{userId} <!-- 사용자 기준 -->
+          AND a.is_active = TRUE <!-- 목록과 같은 조건 -->
     </select> <!-- select 끝 -->
 
 <!-- end of FavoriteQueryMapper -->

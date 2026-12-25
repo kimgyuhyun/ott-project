@@ -256,6 +256,7 @@
         a.updated_at AS updatedAt <!-- DTO.updatedAt -->
         FROM anime a <!-- 통합 애니 테이블 -->
         WHERE a.id = #{aniId} <!-- 경로 파라미터 -->
+          AND a.is_active = TRUE <!-- 숨긴 작품 제외 -->
     </select>
 
     <!--
@@ -278,6 +279,8 @@
         e.updated_at AS updatedAt <!-- EpisodeDto.updatedAt-->
         FROM episodes e <!-- 에피소드 테이블 -->
         WHERE e.anime_id = #{aniId} <!-- aniId 기준 조회 -->
+          AND e.is_active = TRUE
+          AND e.is_released = TRUE <!-- 숨긴 회차와 아직 공개하지 않은 회차 제외 -->
         ORDER BY e.episode_number ASC <!-- 회수 오름차순-->
     </select>
 
@@ -508,6 +511,7 @@
             LEFT JOIN ani_favorites f ON f.ani_id = a.id AND f.user_id = #{currentUserId} <!-- 사용자 기준 찜 조인 -->
         </if>
         WHERE a.id = #{aniId} <!-- 대상 aniId -->
+          AND a.is_active = TRUE <!-- 숨긴 작품 제외 -->
     </select>
 
     <!-- 개인화 추천용 쿼리들 -->

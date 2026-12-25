@@ -20,7 +20,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * AnimeController
@@ -93,12 +95,13 @@ public class AnimeController {
      */
     @Operation(summary = "애니 상세 조회", description = "에피소드/장르/제작사 포함 단건 상세 정보를 반환합니다. 로그인 시 isFavorited 포함")
     @ApiResponse(responseCode = "200", description = "조회 성공")
+    @ApiResponse(responseCode = "404", description = "없거나 숨긴 작품")
     @GetMapping("/{aniId}")
     public AnimeDetailDto detail(
             @Parameter(description = "애니 ID", required = true) @PathVariable Long aniId, HttpServletRequest request) {
         Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 비로그인이면 세션을 만들지 않는다
         AnimeDetailDto dto = animeCacheService.getDetailPublic(aniId); // 공용부는 캐시에서
-        if (dto == null) return null; // 작품 없음
+        if (dto == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "작품을 찾을 수 없습니다."); // 없거나 숨긴 작품
         dto.setIsFavorited(favoriteAnimeService.isFavorited(aniId, userId)); // 찜여부는 요청마다 합성(비로그인은 false)
         return dto;
     }
