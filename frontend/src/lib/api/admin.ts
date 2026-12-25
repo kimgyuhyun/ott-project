@@ -129,6 +129,8 @@ export interface AnimeCurationUpdateRequest {
   isSubtitle?: boolean;
   isDub?: boolean;
   isSimulcast?: boolean;
+  // 방영 상태 — 이 값이나 isCompleted 가 실제로 바뀌면 이후 동기화가 방영 정보를 덮어쓰지 않는다.
+  status?: AnimeStatus;
   isActive?: boolean;
   // 폼을 채운 상세 조회의 version(필수). 그 사이 다른 사람이 저장했으면 백엔드가 409 를 낸다.
   version: number;

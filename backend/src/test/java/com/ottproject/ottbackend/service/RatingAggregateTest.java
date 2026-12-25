@@ -2,6 +2,7 @@ package com.ottproject.ottbackend.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.verify;
 
 import com.ottproject.ottbackend.entity.User;
 import com.ottproject.ottbackend.repository.MyBatisSliceTestSupport;
@@ -25,6 +26,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,6 +68,9 @@ class RatingAggregateTest {
         registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
     }
 
+    @MockitoBean
+    private AnimeCacheService animeCacheService; // Redis 없이 무효화 호출만 본다
+
     @Autowired
     private RatingService ratingService;
 
@@ -99,7 +104,20 @@ class RatingAggregateTest {
         assertAggregates(1.0, 1);
 
         ratingService.deleteMyRating(userId, animeId);
-        assertAggregates(0.0, 0);
+        assertAggregates(null, 0);
+    }
+
+    @Test
+    @DisplayName("별점은 외부 점수를 덮지 않고, 상세 캐시를 비운다")
+    void keepsExternalScore() {
+        jdbc.update("update anime set external_score = 8.7 where id = ?", animeId);
+
+        ratingService.createOrUpdateRating(rater(1), animeId, 5.0);
+
+        assertAggregates(5.0, 1);
+        assertThat(jdbc.queryForObject("select external_score from anime where id = ?", Double.class, animeId))
+                .isEqualTo(8.7);
+        verify(animeCacheService).evictDetail(animeId);
     }
 
     @Test
@@ -162,9 +180,9 @@ class RatingAggregateTest {
                 > 0;
     }
 
-    private void assertAggregates(double rating, int count) {
+    private void assertAggregates(Double rating, int count) {
         var anime = jdbc.queryForMap("select rating, rating_count from anime where id = ?", animeId);
-        assertThat(((Number) anime.get("rating")).doubleValue()).isEqualTo(rating);
+        assertThat(anime.get("rating")).isEqualTo(rating);
         assertThat(((Number) anime.get("rating_count")).intValue()).isEqualTo(count);
     }
 }

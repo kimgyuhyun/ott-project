@@ -38,7 +38,7 @@ public class AnimeDetailDto {
     private String posterUrl; // 포스터 이미지 URL
 
     // 평점/등급/상태
-    private Double rating; // 평균 평점 (0.0 ~ 5.0)
+    private Double rating; // 회원 별점 평균 (1.0 ~ 5.0). 별점이 없으면 null
     private Integer ratingCount; // 평가 수;
     private String ageRating; // 연령 등급
     private AnimeStatus animeStatus; // 방영 상태

@@ -166,6 +166,38 @@ class AnimeCurationServiceTest {
     }
 
     @Nested
+    @DisplayName("방영 상태")
+    class AiringStatus {
+
+        @Test
+        @DisplayName("방영 상태를 고치면 이후 재수집이 덮어쓰지 않는다")
+        void editedStatusSurvivesRefresh() {
+            givenAnimeExists();
+            AnimeCurationUpdateRequest request = emptyRequest();
+            request.setStatus(AnimeStatus.HIATUS);
+
+            animeCurationService.update(ANIME_ID, request);
+
+            assertThat(anime.refreshAiring(AnimeStatus.ONGOING, null, null)).isFalse();
+            assertThat(anime.getStatus()).isEqualTo(AnimeStatus.HIATUS);
+            assertThat(anime.getCurated()).as("제목 보강은 막지 않는다").isFalse();
+        }
+
+        @Test
+        @DisplayName("같은 방영 상태를 다시 보내면 재수집을 막지 않는다")
+        void unchangedStatusKeepsRefreshing() {
+            givenAnimeExists();
+            AnimeCurationUpdateRequest request = emptyRequest();
+            request.setStatus(AnimeStatus.ONGOING);
+            request.setIsCompleted(false);
+
+            animeCurationService.update(ANIME_ID, request);
+
+            assertThat(anime.refreshAiring(AnimeStatus.COMPLETED, null, null)).isTrue();
+        }
+    }
+
+    @Nested
     @DisplayName("curated 표시 규칙")
     class CuratedFlagRule {
 

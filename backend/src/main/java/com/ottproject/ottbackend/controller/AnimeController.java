@@ -18,8 +18,6 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
-import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -43,7 +41,6 @@ public class AnimeController {
     private final AnimeQueryService queryService;
     private final SecurityUtil securityUtil;
     private final PersonalizedRecommendationService personalizedRecommendationService;
-    private final RedisTemplate<String, Object> redisTemplate;
     private final AnimeCacheService animeCacheService;
     private final FavoriteAnimeService favoriteAnimeService;
 
@@ -116,8 +113,8 @@ public class AnimeController {
     @Operation(summary = "개인화 추천 애니메이션 조회", description = "사용자 찜/시청/평점 기반 개인화 추천 애니메이션 목록을 반환합니다.")
     @ApiResponse(responseCode = "200", description = "조회 성공")
     @GetMapping("/recommended")
-    public List<AnimeListDto> getRecommended(@RequestParam(defaultValue = "6") int size) {
-        Long userId = securityUtil.getCurrentUserIdOrNull(null);
+    public List<AnimeListDto> getRecommended(@RequestParam(defaultValue = "6") int size, HttpServletRequest request) {
+        Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 비로그인이면 세션을 만들지 않는다
 
         if (userId != null) {
             return personalizedRecommendationService.getPersonalizedRecommendations(userId, size);
@@ -164,12 +161,10 @@ public class AnimeController {
     @ApiResponse(responseCode = "200", description = "조회 성공")
     @GetMapping("/trending-24h")
     public List<AnimeListDto> getTrending24h(@RequestParam(defaultValue = "10") int limit) {
-        ZSetOperations<String, Object> zset = redisTemplate.opsForZSet();
-        // 상한 강제. limit 이 Redis ZSet 범위의 끝 인덱스로 그대로 들어간다
+        // 상한 강제
         int safeLimit = com.ottproject.ottbackend.util.PageLimitUtil.clampSize(limit);
-        java.util.Set<ZSetOperations.TypedTuple<Object>> tuples;
         try {
-            tuples = zset.reverseRangeWithScores("trend:24h", 0, Math.max(0, safeLimit - 1));
+            return queryService.listByIds(personalizedRecommendationService.getTrendingAnimeIds(safeLimit));
         } catch (DataAccessException ex) {
             if (!RedisUnavailable.isUnavailable(ex)) {
                 throw ex;
@@ -177,23 +172,6 @@ public class AnimeController {
             log.error("Redis 장애로 실시간 트렌딩을 조회할 수 없습니다.", ex);
             return List.of();
         }
-        if (tuples == null || tuples.isEmpty()) {
-            return List.of();
-        }
-        List<Long> ids = tuples.stream()
-                .filter(t -> t.getValue() != null)
-                .map(t -> t.getValue().toString())
-                .filter(s -> {
-                    try {
-                        Long.parseLong(s);
-                        return true;
-                    } catch (Exception e) {
-                        return false;
-                    }
-                })
-                .map(Long::valueOf)
-                .toList();
-        return queryService.listByIds(ids);
     }
 
     /**
@@ -259,8 +237,9 @@ public class AnimeController {
     @Operation(summary = "사용자 활동 기록", description = "시청/찜/평점 활동을 기록하여 개인화 추천에 활용합니다.")
     @ApiResponse(responseCode = "200", description = "기록 성공")
     @PostMapping("/activity")
-    public void recordActivity(@RequestParam Long animeId, @RequestParam String activityType) {
-        Long userId = securityUtil.getCurrentUserIdOrNull(null);
+    public void recordActivity(
+            @RequestParam Long animeId, @RequestParam String activityType, HttpServletRequest request) {
+        Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 비로그인이면 세션을 만들지 않는다
         if (userId != null) {
             personalizedRecommendationService.recordUserActivity(userId, animeId, activityType);
         }

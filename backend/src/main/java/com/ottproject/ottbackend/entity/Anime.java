@@ -18,7 +18,8 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
  * - id/title/titleEn/titleJp: 식별/다국어 제목
  * - synopsis/fullSynopsis: 요약/상세 줄거리
  * - status/releaseDate/endDate/year/season: 방영 상태/기간/분기/연도
- * - rating/ratingCount: 평점/투표수
+ * - rating/ratingCount: 회원 별점 평균/개수
+ * - externalScore: 수집처의 점수(정렬용)
  * - isExclusive/isNew/isPopular/isCompleted/isSubtitle/isDub/isSimulcast: 특성 플래그
  * - broadcastDay/broadCastTime/type/duration/source/country/language: 방송 메타
  * - voiceActors/director/releaseQuarter/currentEpisodes: 상세 메타
@@ -76,11 +77,14 @@ public class Anime {
     @Column(nullable = false)
     private String ageRating; // 연령 등급 (전체 이용가, 12세이상, 15세이상, 19세이상)
 
-    @Column(nullable = true) // null 허용 (아직 평점이 없는 신작)
-    private Double rating; // 평점 (0.0 ~ 5.0)
+    @Column(nullable = true) // null 허용 (아직 별점을 준 회원이 없는 작품)
+    private Double rating; // 회원 별점 평균 (1.0 ~ 5.0)
 
-    @Column(nullable = true) // null 허용 (아직 평점이 없는 신작)
-    private Integer ratingCount; // 평점을 준 사용자 수
+    @Column(nullable = true)
+    private Integer ratingCount; // 별점을 준 회원 수
+
+    @Column(nullable = true) // null 허용 (수집처에 점수가 없는 작품)
+    private Double externalScore; // 수집처의 점수 (10점 만점). 평점순 정렬에만 쓴다
 
     @Column(nullable = false)
     private Boolean isExclusive; // 라프텔 독점 여부
@@ -149,6 +153,10 @@ public class Anime {
     // createAnime 팩토리에는 넣지 않는다(신규 수집분은 항상 false 로 시작).
     @Column(nullable = false)
     private Boolean curated = Boolean.FALSE; // 운영자 큐레이션 여부
+
+    // 운영자가 방영 상태나 완결 여부를 직접 고친 작품 표시. true 면 재수집이 방영 정보를 덮어쓰지 않는다.
+    @Column(nullable = false)
+    private Boolean statusCurated = Boolean.FALSE;
 
     @CreatedDate // 생성일시 자동 설정
     @Column(nullable = false)
@@ -348,8 +356,7 @@ public class Anime {
      * @param releaseDate 방영 시작일 (선택)
      * @param endDate 방영 종료일 (선택)
      * @param ageRating 연령 등급 (필수)
-     * @param rating 평점 (선택)
-     * @param ratingCount 평점 투표수 (선택)
+     * @param externalScore 수집처의 점수, 10점 만점 (선택)
      * @param isExclusive 독점 여부 (필수)
      * @param isNew 신작 여부 (필수)
      * @param isPopular 인기작 여부 (필수)
@@ -383,8 +390,7 @@ public class Anime {
             java.time.LocalDate releaseDate,
             java.time.LocalDate endDate,
             String ageRating,
-            Double rating,
-            Integer ratingCount,
+            Double externalScore,
             Boolean isExclusive,
             Boolean isNew,
             Boolean isPopular,
@@ -438,8 +444,8 @@ public class Anime {
         anime.releaseDate = releaseDate;
         anime.endDate = endDate;
         anime.ageRating = ageRating.trim();
-        anime.rating = rating;
-        anime.ratingCount = ratingCount;
+        anime.ratingCount = 0;
+        anime.externalScore = externalScore;
 
         // 플래그 설정
         anime.isExclusive = isExclusive;
@@ -471,5 +477,24 @@ public class Anime {
         anime.updatedAt = java.time.LocalDateTime.now();
 
         return anime;
+    }
+
+    /**
+     * 다시 수집한 방영 정보를 반영한다. 운영자가 방영 상태를 직접 고친 작품은 그대로 둔다.
+     *
+     * @param endDate 수집처가 아직 모르면 null. 있던 값을 지우지 않는다
+     * @param totalEpisodes 수집처가 아직 모르면 null. 있던 값을 지우지 않는다
+     * @return 반영했는지 여부
+     */
+    public boolean refreshAiring(
+            com.ottproject.ottbackend.enums.AnimeStatus status, java.time.LocalDate endDate, Integer totalEpisodes) {
+        if (statusCurated) {
+            return false;
+        }
+        this.status = status;
+        this.isCompleted = status == com.ottproject.ottbackend.enums.AnimeStatus.COMPLETED;
+        if (endDate != null) this.endDate = endDate;
+        if (totalEpisodes != null) this.totalEpisodes = totalEpisodes;
+        return true;
     }
 }

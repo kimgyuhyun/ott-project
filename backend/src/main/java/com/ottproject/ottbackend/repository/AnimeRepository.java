@@ -24,6 +24,7 @@ import org.springframework.stereotype.Repository;
  * - findByIdWithoutLock: 락 없이 단건 조회(읽기 전용 트랜잭션용)
  * - updateRatingAggregates: 평점 집계 컬럼만 갱신(version/updatedAt 을 건드리지 않는다)
  * - lockForRatingAggregates: 평점 집계를 한 번에 하나씩 하도록 작품 행을 잠근다
+ * - findByMalId: 비관적 쓰기 락으로 MAL ID 조회(재수집용)
  * - existsByTitle: 제목 중복 여부 조회
  * - findByTitleIsNullAndCuratedIsFalse: TMDB 보강 대상(운영자가 손대지 않은 것만) 조회
  */
@@ -72,6 +73,10 @@ public interface AnimeRepository extends JpaRepository<Anime, Long> { // 통합 
      */
     @Query(value = "SELECT id FROM anime WHERE id = :id FOR NO KEY UPDATE", nativeQuery = true)
     Long lockForRatingAggregates(@Param("id") Long id);
+
+    /** 재수집이 고칠 작품. 운영자의 수정과 겹치지 않게 행을 잠근다 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Anime> findByMalId(Long malId);
 
     boolean existsByTitle(String title); // 저장 전 유니크 체크
 

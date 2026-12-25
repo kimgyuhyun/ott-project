@@ -16,8 +16,8 @@ import lombok.Getter;
  *   목록은 판단에 필요한 것만, 상세는 수정 가능한 전부를 담는다.
  *
  * 필드 개요
- * - 수정 가능: title/titleEn/titleJp, synopsis/fullSynopsis, posterUrl/backdropUrl, 배지 7종, isActive
- * - 읽기 전용 맥락: id/malId/status/year/curated/syncOrigin/updatedAt
+ * - 수정 가능: title/titleEn/titleJp, synopsis/fullSynopsis, posterUrl/backdropUrl, 배지 7종, 방영 상태(status), isActive
+ * - 읽기 전용 맥락: id/malId/year/curated/syncOrigin/updatedAt
  */
 @Getter
 @Builder
@@ -45,10 +45,11 @@ public class AdminAnimeDetailDto {
     private final Boolean isDub;
     private final Boolean isSimulcast;
 
+    private final AnimeStatus status;
+
     private final Boolean isActive;
 
     // 읽기 전용 맥락
-    private final AnimeStatus status;
     private final Integer year;
     private final Boolean curated;
     private final SyncOrigin syncOrigin;

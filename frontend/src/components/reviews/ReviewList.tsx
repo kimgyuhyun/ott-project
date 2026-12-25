@@ -26,7 +26,7 @@ import type { CurrentUser } from "@/types/common";
 
 interface ReviewListProps {
   animeId: number;
-  onRatingChange?: (newRating: number) => void; // 평점 변경 시 부모에게 알림
+  onRatingChange?: (newRating: number | null) => void; // 평점 변경 시 부모에게 알림(별점이 없으면 null)
 }
 
 export default function ReviewList({
@@ -75,7 +75,7 @@ export default function ReviewList({
     "5.0": 0,
   });
   const [hoverRating, setHoverRating] = useState<number | null>(null);
-  const [averageFromApi, setAverageFromApi] = useState<number>(0);
+  const [averageFromApi, setAverageFromApi] = useState<number | null>(null); // 불러오기 전이거나 실패하면 null, 별점이 없으면 0
   const [ratingLoading, setRatingLoading] = useState(false);
   const [ratingError, setRatingError] = useState<string | null>(null);
   const scrollYRef = useRef<number>(0);
@@ -98,9 +98,9 @@ export default function ReviewList({
 
   // 평균 평점이 변경될 때 부모에게 알림 (무한 루프 방지)
   useEffect(() => {
-    if (onRatingChange && averageFromApi > 0) {
+    if (onRatingChange && averageFromApi !== null) {
       const newAverage = Math.round(averageFromApi * 10) / 10;
-      onRatingChange(newAverage);
+      onRatingChange(newAverage || null);
     }
   }, [averageFromApi]); // averageFromApi만 의존성으로 설정
 
@@ -142,7 +142,7 @@ export default function ReviewList({
             "4.5": 0,
             "5.0": 0,
           },
-          average: 0,
+          average: null,
         })),
         getMyRating(animeId).catch(() => null),
       ]);
@@ -167,7 +167,7 @@ export default function ReviewList({
       });
       const avg = stats?.average;
       setRatingStats(dist);
-      setAverageFromApi(typeof avg === "number" ? avg : 0);
+      setAverageFromApi(typeof avg === "number" ? avg : null);
       if (typeof mine === "number" && mine > 0) setMyRating(mine as number);
       const values = halfKeys.map((k) => dist[k]);
       const totalFromDist = values.reduce((a, b) => a + b, 0);
@@ -684,7 +684,9 @@ export default function ReviewList({
           {/* 평균 별점 */}
           <div className={styles.ratingSection}>
             <h3 className={styles.ratingTitle}>평균 별점</h3>
-            <div className={styles.ratingValue}>{averageRating.toFixed(1)}</div>
+            <div className={styles.ratingValue}>
+              {averageRating > 0 ? averageRating.toFixed(1) : "평점 없음"}
+            </div>
             <div className={styles.ratingSubtitle}>{totalRatings}개의 별점</div>
             <div className={styles.ratingInput}>
               {[1, 2, 3, 4, 5].map((index) => {

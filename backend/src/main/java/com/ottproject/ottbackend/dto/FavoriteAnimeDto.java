@@ -25,7 +25,7 @@ public class FavoriteAnimeDto { // 마이페이지 찜 목록 DTO
     private Long aniId; // 애니 ID
     private String title; // 제목
     private String posterUrl; // 포스터 URL
-    private Double rating; // 평점
+    private Double rating; // 회원 별점 평균. 별점이 없으면 null
     private Integer ratingCount; // 평가 수
     private Boolean isDub; // 더빙
     private Boolean isSubtitle; // 자막

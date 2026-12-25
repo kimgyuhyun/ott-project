@@ -12,6 +12,7 @@ import com.ottproject.ottbackend.repository.DirectorRepository;
 import com.ottproject.ottbackend.repository.VoiceActorRepository;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,7 @@ public class SimpleAnimeDataCollectorService {
     private final CharacterRepository characterRepository;
     private final DirectorRepository directorRepository;
     private final AnimeBatchProcessor animeBatchProcessor;
+    private final AnimeCacheService animeCacheService;
     private final PlatformTransactionManager transactionManager;
     // 자기 자신을 프록시로 얻기 위한 provider.
     // 같은 클래스 안에서 collectAnime(...) 을 직접 호출하면 프록시를 타지 않아 @Transactional 이 적용되지 않는다.
@@ -115,7 +117,16 @@ public class SimpleAnimeDataCollectorService {
                 return false; // finally 블록에서 ThreadLocal 정리됨
             }
 
-            // 5. 중복 체크 (한국어/영어/일본어 제목 모두 확인)
+            // 5. 이미 수집한 작품이면 외부 점수와 방영 정보만 갱신한다. 제목은 운영자나 보강이 바꾸므로 MAL ID 로 찾는다
+            Optional<Anime> collected = animeRepository.findByMalId(malId);
+            if (collected.isPresent()) {
+                if (anime.getExternalScore() != null) {
+                    collected.get().setExternalScore(anime.getExternalScore());
+                }
+                return refreshAiring(collected.get(), anime, details.getStatus() != null);
+            }
+
+            // 6. 중복 체크 (한국어/영어/일본어 제목 모두 확인)
             boolean isDuplicate = false;
             String duplicateTitle = null;
 
@@ -145,7 +156,7 @@ public class SimpleAnimeDataCollectorService {
                     malId,
                     System.currentTimeMillis() - startTime);
 
-            // 6. 애니메이션 먼저 DB 저장 (중복 제약조건으로 Race Condition 방지)
+            // 7. 애니메이션 먼저 DB 저장 (중복 제약조건으로 Race Condition 방지)
             try {
                 anime = animeRepository.save(anime);
                 log.info(
@@ -162,7 +173,7 @@ public class SimpleAnimeDataCollectorService {
                 return false; // finally 블록에서 ThreadLocal 정리됨
             }
 
-            // 7. 연관 엔티티 처리 (이미 가져온 jikanData 사용) - 실패 시 전체 롤백
+            // 8. 연관 엔티티 처리 (이미 가져온 jikanData 사용) - 실패 시 전체 롤백
             try {
                 animeBatchProcessor.processAnimeAssociationsWithData(anime.getId(), jikanData);
             } catch (Exception e) {
@@ -216,6 +227,24 @@ public class SimpleAnimeDataCollectorService {
             // finally 블록은 RuntimeException 전파 전에 실행되므로 ThreadLocal 정리 보장됨
             throw new RuntimeException("애니메이션 수집 중 예상치 못한 오류 발생", e);
         }
+    }
+
+    /**
+     * 이미 저장된 작품의 방영 상태·완결 여부·종료일·화수를 방금 받은 값으로 갱신한다.
+     *
+     * @return 갱신했으면 true. 응답에 방영 상태가 없거나 운영자가 상태를 직접 고친 작품이면 false
+     */
+    private boolean refreshAiring(Anime saved, Anime fetched, boolean statusProvided) {
+        // 상태가 없는 응답은 매퍼가 방영 예정으로 채운다. 그 값으로 덮어쓰지 않는다
+        if (!statusProvided
+                || !saved.refreshAiring(fetched.getStatus(), fetched.getEndDate(), fetched.getTotalEpisodes())) {
+            log.info("방영 정보 갱신 건너뜀: ID {} (MAL ID: {})", saved.getId(), saved.getMalId());
+            return false;
+        }
+        animeCacheService.evictDetail(saved.getId());
+        animeCacheService.evictPopular();
+        log.info("방영 정보 갱신: ID {} (MAL ID: {}, 상태: {})", saved.getId(), saved.getMalId(), saved.getStatus());
+        return true;
     }
 
     /**

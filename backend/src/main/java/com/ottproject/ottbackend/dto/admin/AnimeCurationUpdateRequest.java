@@ -1,5 +1,6 @@
 package com.ottproject.ottbackend.dto.admin;
 
+import com.ottproject.ottbackend.enums.AnimeStatus;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -10,7 +11,7 @@ import lombok.Setter;
  * 애니 단건 큐레이션 수정 요청
  *
  * 큰 흐름
- * - 운영자가 고칠 수 있는 값만 담는다: 콘텐츠(제목/줄거리/이미지), 배지, 노출 여부.
+ * - 운영자가 고칠 수 있는 값만 담는다: 콘텐츠(제목/줄거리/이미지), 배지, 방영 상태, 노출 여부.
  * - null 인 필드는 "그대로 둔다"를 뜻하는 부분 수정이다(AdminContentService 의 관례와 동일).
  *   따라서 이 API 로 값을 null 로 되돌릴 수는 없다.
  *
@@ -42,6 +43,8 @@ public class AnimeCurationUpdateRequest {
     private Boolean isSubtitle;
     private Boolean isDub;
     private Boolean isSimulcast;
+
+    private AnimeStatus status; // 방영 상태. 이 값이나 isCompleted 가 실제로 바뀌면 재수집이 방영 정보를 덮어쓰지 않는다
 
     private Boolean isActive;
 

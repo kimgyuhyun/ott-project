@@ -1,5 +1,6 @@
 package com.ottproject.ottbackend.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.*;
 
 /**
@@ -28,8 +29,11 @@ public class AnimeListDto {
     private String titleJp; // 제목(일본어)
     private String posterUrl; // 포스터 이미지 URL
 
-    private Double rating; // 평점 (0.5 ~ 5.0)
+    private Double rating; // 회원 별점 평균 (1.0 ~ 5.0). 별점이 없으면 null
     private Integer ratingCount; // 평가 수
+
+    @JsonIgnore // 외부 점수가 섞인 정렬용 값이라 응답에 싣지 않는다
+    private Double ratingOrder;
 
     // 배지/노출 플래그
     private Boolean isDub; // 더빙 제공 여부

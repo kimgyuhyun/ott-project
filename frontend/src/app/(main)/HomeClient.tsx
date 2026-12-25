@@ -24,7 +24,7 @@ export interface Anime {
   id: number;
   title: string;
   posterUrl: string;
-  rating: number;
+  rating: number | null;
   status: string;
   type: string;
   year: number;
@@ -63,7 +63,11 @@ export default function HomeClient({
   );
   const [openReviewsTab, setOpenReviewsTab] = useState(false);
   const [animeList] = useState<Anime[]>(initialAnimeList);
-  const [recommendedAnime] = useState<Anime[]>(initialRecommendedAnime);
+  // 받은 사람의 번호를 함께 둔다. 로그아웃하거나 계정이 바뀌면 앞 사람의 추천을 쓰지 않는다.
+  const [personalized, setPersonalized] = useState<{
+    userId: string;
+    items: Anime[];
+  } | null>(null);
   const [popularAnime] = useState<Anime[]>(initialPopularAnime);
   const [weeklyAnime] = useState<Record<string, Anime[]>>(initialWeeklyAnime);
   const [currentBannerIndex, setCurrentBannerIndex] = useState(0);
@@ -86,6 +90,11 @@ export default function HomeClient({
   ];
 
   const { user, isAuthenticated, login } = useAuth();
+  const userId = isAuthenticated ? user?.id : undefined;
+  const recommendedAnime =
+    userId && personalized?.userId === userId
+      ? personalized.items
+      : initialRecommendedAnime;
   const recommendedRef = useRef<HTMLDivElement | null>(null);
   const popularRef = useRef<HTMLDivElement | null>(null);
   const [recommendedScrollable, setRecommendedScrollable] = useState(false);
@@ -113,6 +122,23 @@ export default function HomeClient({
     }, 5000);
     return () => clearInterval(timer);
   }, [bannerData.length]);
+
+  // 서버가 내려준 추천은 모두에게 같은 목록이다. 로그인한 사람은 자기 추천을 다시 받는다.
+  useEffect(() => {
+    if (!userId) return;
+    let ignore = false;
+    api
+      .get<Anime[]>("/api/anime/recommended?size=20")
+      .then((items) => {
+        if (!ignore && items?.length) setPersonalized({ userId, items });
+      })
+      .catch(() => {
+        // 못 받으면 서버가 내려준 추천을 그대로 보여 준다
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [userId]);
 
   useEffect(() => {
     const updateScrollability = () => {
@@ -276,17 +302,6 @@ export default function HomeClient({
       .catch(() => alert("작품 정보를 불러올 수 없습니다."));
   }, []);
 
-  const recordUserActivity = async (animeId: number, activityType: string) => {
-    try {
-      const params = new URLSearchParams();
-      params.append("animeId", animeId.toString());
-      params.append("activityType", activityType);
-      await api.post(`/api/anime/activity?${params.toString()}`);
-    } catch {
-      // no-op
-    }
-  };
-
   const handleAnimeClick = async (
     anime:
       | Anime
@@ -321,7 +336,6 @@ export default function HomeClient({
     try {
       const id = anime?.aniId ?? anime?.id;
       if (id) {
-        recordUserActivity(id, "view");
         const detail = await getAnimeDetail(id);
         setSelectedAnime(detail);
       } else {

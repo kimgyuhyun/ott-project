@@ -175,7 +175,7 @@ function AnimeDetailModalBody({
   // 여기 false부분에 제네릭을 다 명시하던가 아니면 다 생략해서 타입 추론으로 넘기던가 통일해야함
 
   // 평점 변경 콜백 함수
-  const handleRatingChange = (newRating: number) => {
+  const handleRatingChange = (newRating: number | null) => {
     // 파라미터로 newRating 값을 number 타입으로 받고 화살표 함수로 함수 정의를 한뒤 handleRatingChange 재할당 불가 변수에 할당함
     // 이때 newRating는 새로운 평점 값을 뜻함
     setCurrentRating(newRating);
@@ -916,7 +916,7 @@ function AnimeDetailModalBody({
                 <span className={styles.ratingValue}>
                   {typeof currentRating === "number"
                     ? currentRating.toFixed(1)
-                    : "N/A"}
+                    : "평점 없음"}
                 </span>
               </div>
               <span className={styles.ratingBadge}>{"ONLY"}</span>
@@ -928,7 +928,7 @@ function AnimeDetailModalBody({
               여러인라인 요소들을 "한 줄에, 가로로" 나열하고 싶을 때 사용함
               삼항연산자를사용해서 currentRating이 number 타입이면 currntRating.toFixed(1)을 보여줌
               .toFixed는 소수점 아래 첫째 자리까지 표시하라는 뜻임
-              number 타입이 아니면 N/A를 보여줌 
+              number 타입이 아니면 "평점 없음"을 보여줌 
               그 다음 관람등급뱃지 부분인데 detail.badges가 존재하고 배열이면 detail.badges[0]을 사용하고
               아니면 ONLY를 사용함*/}
             {/* 애니메이션 제목 */}

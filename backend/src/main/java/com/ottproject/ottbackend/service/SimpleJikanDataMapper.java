@@ -109,7 +109,6 @@ public class SimpleJikanDataMapper {
                 endDate, // null 허용
                 convertAgeRating(rating),
                 score, // null 허용
-                scoredBy, // null 허용
                 false, // isExclusive
                 isNewAnime(releaseDate),
                 isPopularAnime(score, scoredBy),
