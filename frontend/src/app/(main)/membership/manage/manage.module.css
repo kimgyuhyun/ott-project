@@ -553,48 +553,6 @@
   line-height: 1.5;
 }
 
-.restartButton {
-  background: #9b59ff;
-  color: #111;
-  border: none;
-  border-radius: 12px;
-  padding: 16px 32px;
-  font-size: 16px;
-  font-weight: 700;
-  cursor: pointer;
-  margin-bottom: 40px;
-  transition: background-color 0.2s ease;
-}
-
-.restartButton:hover {
-  background: #8a4bdf;
-}
-
-.restartButton:active {
-  background: #7a42c7;
-}
-
-.restartButton:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  background: #666;
-}
-
-.expirationInfo {
-  padding: 16px 24px;
-  background: #1a1a1a;
-  border: 1px solid #2a2a2a;
-  border-radius: 8px;
-  margin-top: 20px;
-}
-
-.expirationText {
-  font-size: 14px;
-  color: #b8b8b8;
-  margin: 0;
-  line-height: 1.4;
-}
-
 /* 중앙 알림 (다크) */
 .centerNoticeOverlay {
   position: fixed;

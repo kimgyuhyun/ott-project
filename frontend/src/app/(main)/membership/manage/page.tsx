@@ -233,7 +233,8 @@ export default function MembershipManagePage() {
     setIsRefunding(paymentId);
     try {
       await requestRefund(paymentId);
-      await loadPaymentHistory(); // 내역 새로고침
+      // 환불하면 이용 기간이나 플랜도 바뀌므로 멤버십도 다시 읽는다
+      await Promise.all([loadPaymentHistory(), reloadUserMembership()]);
       setNotice({
         type: "success",
         title: "환불 완료",
@@ -400,7 +401,7 @@ export default function MembershipManagePage() {
     );
   }
 
-  // 멤버십이 해지된 경우 (autoRenew: false AND status가 CANCELED)
+  // 멤버십이 끝난 경우 (autoRenew: false AND status가 CANCELED). 말일 해지 예약은 ACTIVE 라 여기 오지 않는다.
   if (
     showPastDueCancellation ||
     (!userMembership.autoRenew && userMembership.status === "CANCELED")
@@ -444,48 +445,14 @@ export default function MembershipManagePage() {
                 ? "정기결제가 해지되었습니다."
                 : "멤버십 정기결제가 해지되었습니다."}
             </h2>
-            {showPastDueCancellation ? (
-              <>
-                <p className={styles.cancelledDesc}>
-                  결제가 완료되지 않아 현재 멤버십 혜택을 이용할 수 없습니다.
-                </p>
-                <Link href="/membership" className={styles.subscribeButton}>
-                  새로 구독하기
-                </Link>
-              </>
-            ) : (
-              <>
-                <p className={styles.cancelledDesc}>
-                  만료 예정일까지 이용이 가능합니다.
-                </p>
-
-                <button
-                  className={styles.restartButton}
-                  onClick={handleResumeMembership}
-                  disabled={isResuming}
-                >
-                  {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
-                </button>
-
-                <div className={styles.expirationInfo}>
-                  <p className={styles.expirationText}>
-                    멤버십 만료 예정일 :{" "}
-                    {(() => {
-                      const endDate =
-                        userMembership.endAt || userMembership.nextBillingAt;
-                      if (endDate) {
-                        const d = new Date(endDate);
-                        const y = d.getFullYear();
-                        const m = String(d.getMonth() + 1).padStart(2, "0");
-                        const day = String(d.getDate()).padStart(2, "0");
-                        return `${y}.${m}.${day}`;
-                      }
-                      return "정보 없음";
-                    })()}
-                  </p>
-                </div>
-              </>
-            )}
+            <p className={styles.cancelledDesc}>
+              {showPastDueCancellation
+                ? "결제가 완료되지 않아 현재 멤버십 혜택을 이용할 수 없습니다."
+                : "멤버십 이용이 종료되었습니다."}
+            </p>
+            <Link href="/membership" className={styles.subscribeButton}>
+              새로 구독하기
+            </Link>
           </div>
         </div>
       </div>

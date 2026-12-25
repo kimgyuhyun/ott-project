@@ -103,6 +103,10 @@ export default function MembershipGuidePage() {
 
   const nextPaymentText = useMemo(() => {
     if (!userMembership?.nextBillingAt) return null;
+    // 이미 끝난 멤버십에는 다가올 결제일도 만료일도 없다
+    if (!userMembership.autoRenew && userMembership.status !== "ACTIVE") {
+      return null;
+    }
     try {
       const d = new Date(userMembership.nextBillingAt);
       const y = d.getFullYear();
@@ -261,7 +265,7 @@ export default function MembershipGuidePage() {
       </div>
 
       <div className={styles.summaryCardFooter}>
-        {nextPaymentText && (
+        {userMembership?.planCode && (
           <div className={styles.paymentDateContainer}>
             <div className={styles.paymentDateRow}>
               <span className={styles.paymentDate}>{nextPaymentText}</span>
@@ -272,18 +276,19 @@ export default function MembershipGuidePage() {
                 내 멤버십 관리 &gt;
               </Link>
             </div>
-            {userMembership && !userMembership.autoRenew && (
-              <>
-                <div className={styles.paymentDateDivider}></div>
-                <button
-                  className={styles.restartButton}
-                  onClick={handleResumeMembership}
-                  disabled={isResuming}
-                >
-                  {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
-                </button>
-              </>
-            )}
+            {userMembership.status === "ACTIVE" &&
+              !userMembership.autoRenew && (
+                <>
+                  <div className={styles.paymentDateDivider}></div>
+                  <button
+                    className={styles.restartButton}
+                    onClick={handleResumeMembership}
+                    disabled={isResuming}
+                  >
+                    {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
+                  </button>
+                </>
+              )}
           </div>
         )}
       </div>

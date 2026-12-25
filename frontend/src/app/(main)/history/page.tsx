@@ -38,7 +38,12 @@ export default function HistoryPage() {
     (async () => {
       try {
         const data = await getPaymentHistory();
-        setItems(Array.isArray(data) ? data : []);
+        // 취소·실패하거나 끝내지 않은 결제는 낸 돈이 아니다
+        setItems(
+          (Array.isArray(data) ? data : []).filter(
+            (it) => it.status === "SUCCEEDED" || it.status === "REFUNDED",
+          ),
+        );
       } catch (e: unknown) {
         setError((e as Error)?.message || "불러오기 실패");
       } finally {
@@ -81,6 +86,9 @@ export default function HistoryPage() {
                 <div className={styles.colRight}>
                   {methodText && (
                     <span className={styles.method}>{methodText}</span>
+                  )}
+                  {it.status === "REFUNDED" && (
+                    <span className={styles.refunded}>환불 완료</span>
                   )}
                   {amountText && (
                     <span className={styles.price}>{amountText}</span>
