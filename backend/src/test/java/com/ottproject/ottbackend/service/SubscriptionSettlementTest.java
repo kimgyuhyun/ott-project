@@ -40,6 +40,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -55,6 +56,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.MethodBeforeAdvice;
+import org.springframework.aop.framework.Advised;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -175,6 +178,9 @@ class SubscriptionSettlementTest {
 
     @Autowired
     private RecurringBillingService recurringBillingService;
+
+    @Autowired
+    private BillingAttemptRecorder attemptRecorder;
 
     @Autowired
     private PaymentCommandService paymentCommandService;
@@ -1745,12 +1751,143 @@ class SubscriptionSettlementTest {
         assertRenewedExactlyOnce(userId);
     }
 
+    // ===== 차액 환불과 자동 청구가 겹칠 때 =====
+
+    @Test
+    @DisplayName("자동 청구가 시작된 뒤 기록을 남기기 전에 차액이 환불되면 되돌린 플랜의 요금으로 청구한다")
+    void prorationRefundedBeforeChargeIsRecorded_chargesRevertedPlan() {
+        Long userId = subscriber("refund-before-record@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        billingDue(userId);
+
+        sweepWith(() -> refundByUser(userId, proration));
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
+        assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    @DisplayName("차액 환불이 커밋되기 전이면 자동 청구는 환불이 끝나기를 기다린 뒤 되돌린 플랜의 요금으로 청구한다")
+    void chargeWaitsForProrationRefundInProgress() throws Exception {
+        Long userId = subscriber("refund-in-progress@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        billingDue(userId);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        CountDownLatch refundApplied = new CountDownLatch(1);
+        AtomicReference<Future<?>> refund = new AtomicReference<>();
+        try {
+            sweepWith(() -> {
+                refund.set(pool.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+                    paymentCommandService.confirmRefunded(proration, prorationAmount(proration), LocalDateTime.now());
+                    refundApplied.countDown();
+                    awaitLockWaiters(1);
+                })));
+                await(refundApplied);
+            });
+            refund.get().get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
+    }
+
+    @Test
+    @DisplayName("자동 청구가 시작된 뒤 기록을 남기기 전에 해지하면 청구하지 않는다")
+    void cancelBeforeChargeIsRecorded_stopsCharge() {
+        Long userId = subscriber("cancel-before-record@example.com");
+        billingDue(userId);
+
+        sweepWith(() -> membershipCommandService.cancel(userId, null));
+
+        assertThat(charges.get()).isZero();
+        assertThat(rebillPayment(userId)).isNull();
+        assertThat(subscription(userId).get("cancel_at_period_end")).isEqualTo(true);
+    }
+
+    @Test
+    @DisplayName("자동 청구가 시작된 뒤 기록을 남기기 전에 직접 결제하면 그 기간을 또 청구하지 않는다")
+    void repayBeforeChargeIsRecorded_stopsCharge() {
+        Long userId = expiredSubscriber("repay-before-record@example.com");
+
+        sweepWith(() -> subscribe(userId, basic));
+
+        assertThat(charges.get()).isZero();
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(1), within(1, ChronoUnit.MINUTES));
+    }
+
+    @Test
+    @DisplayName("차액보다 먼저 시작한 베이직 재청구는 차액 뒤에 승인돼도, 차액을 환불하면 베이직으로 되돌린다")
+    void rebillStartedBeforeProration_doesNotKeepPlan() {
+        Long userId = subscriber("refund-earlier-rebill@example.com");
+        pendingRebill(userId);
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        webhook(rebillPayment(userId), PaymentStatus.SUCCEEDED);
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("SUCCEEDED");
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(basic);
+    }
+
+    @Test
+    @DisplayName("플랜을 유지한 채 차액을 환불한 뒤, 근거가 된 결제까지 모두 환불하면 남은 기간은 베이직이다")
+    void refundingLastPaymentAfterProration_revertsPlan() {
+        Long userId = subscriber("refund-everything@example.com");
+        LocalDateTime paidUntil = endAt(userId);
+        Long first = openCheckout(userId, premium); // 차액을 내기 전에 연 결제창 두 개
+        Long second = openCheckout(userId, premium);
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        confirmCheckout(ConfirmPath.CLIENT, userId, first);
+        confirmCheckout(ConfirmPath.CLIENT, userId, second);
+        refundByUser(userId, proration);
+
+        refundByUser(userId, first);
+        assertThat(planCode(userId)).as("프리미엄 결제가 하나 남아 있다").isEqualTo(premium);
+
+        refundByUser(userId, second);
+        assertThat(planCode(userId)).isEqualTo(basic);
+        assertThat(endAt(userId)).isEqualTo(paidUntil);
+        assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
+    }
+
     /** 이용 기간이 남은 채 청구일이 왔다 */
     private void billingDue(Long userId) {
         jdbcTemplate.update(
                 "UPDATE subscriptions SET next_billing_at = ? WHERE user_id = ?",
                 LocalDateTime.now().minusMinutes(1),
                 userId);
+    }
+
+    /** 배치를 돌리면서, 청구 대상을 확인한 뒤 청구 기록을 남기기 직전에 beforeRecording 을 끼워 넣는다. */
+    private void sweepWith(Runnable beforeRecording) {
+        MethodBeforeAdvice gap = (method, args, target) -> {
+            if (method.getName().equals("openAttempt")) {
+                beforeRecording.run();
+            }
+        };
+        Advised recorder = (Advised) attemptRecorder;
+        recorder.addAdvice(0, gap);
+        try {
+            recurringBillingService.runRecurringBilling();
+        } finally {
+            recorder.removeAdvice(gap);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     // ===== 픽스처와 측정 =====

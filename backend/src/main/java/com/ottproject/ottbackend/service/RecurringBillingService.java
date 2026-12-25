@@ -2,7 +2,6 @@ package com.ottproject.ottbackend.service;
 
 import com.ottproject.ottbackend.dto.PaymentWebhookEventDto;
 import com.ottproject.ottbackend.entity.MembershipSubscription;
-import com.ottproject.ottbackend.entity.Money;
 import com.ottproject.ottbackend.entity.Payment;
 import com.ottproject.ottbackend.entity.PaymentMethod;
 import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
@@ -18,6 +17,7 @@ import jakarta.annotation.PostConstruct;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -246,13 +246,13 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
 
     /**
      * 청구 3단계 — 청구 결과를 구독 상태에 반영한다(재시도·스윕 공통).
-     * - 미확정/중복이면 구독 행을 읽을 필요조차 없다(상태를 건드리면 안 되는 케이스).
+     * - 미확정/건너뜀이면 구독 행을 읽을 필요조차 없다(상태를 건드리면 안 되는 케이스).
      * - 승인이면 결제 행을 먼저 잠그고, PENDING 을 SUCCEEDED 로 바꾸는 쪽만 구독을 연장한다. paid 웹훅이나 대사가
      *   이 결과 저장보다 먼저 같은 결제를 확정할 수 있고, 그때 여기서 또 연장하면 결제 1건에 두 달이 늘어난다.
      */
     @Transactional
     public void finishCharge(Long subscriptionId, ChargeOutcome outcome, LocalDateTime now) {
-        if (outcome.result() == ChargeOutcome.Result.AMBIGUOUS || outcome.result() == ChargeOutcome.Result.DUPLICATE) {
+        if (outcome.result() == ChargeOutcome.Result.AMBIGUOUS || outcome.result() == ChargeOutcome.Result.SKIPPED) {
             return; // 아래 applyChargeOutcome 주석 참고
         }
         Payment payment = null;
@@ -336,6 +336,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      * 청구 계획 수립 — 결제수단 목록과 merchant_uid 구성 요소를 모은다.
      * - 구독 엔티티에서 필요한 값을 미리 뽑아둔다. 재시도 경로는 트랜잭션이 닫힌 뒤에 이 계획으로 청구하므로
      *   지연 로딩 필드를 나중에 건드리면 안 된다.
+     * - 청구 금액은 여기서 정하지 않는다. 청구 기록을 남길 때 구독을 잠그고 정한다(BillingAttemptRecorder.openAttempt).
      * @return 청구 계획, 청구가 불가능하면 null
      */
     private ChargePlan planFor(MembershipSubscription sub) {
@@ -346,9 +347,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         List<PaymentMethod> methods =
                 paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(
                         sub.getUser().getId());
-        // 청구주기 앵커: endAt 이 정답이다(청구 성공 시에만 움직임). nextBillingAt 은 실패할 때마다
-        // 갱신되므로 앵커로 못 쓰고, 여기서는 endAt 이 없는 무기한/레거시 행의 폴백으로만 쓴다.
-        LocalDateTime cycleAnchor = sub.getEndAt() != null ? sub.getEndAt() : sub.getNextBillingAt();
+        LocalDateTime cycleAnchor = sub.billingCycleAnchor();
         if (cycleAnchor == null) {
             log.warn("청구주기 앵커 없음(endAt/nextBillingAt 모두 null) - subscriptionId: {}", sub.getId());
             return null;
@@ -356,8 +355,6 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
         return new ChargePlan(
                 sub.getId(),
                 sub.getUser().getId(),
-                sub.getMembershipPlan().getId(),
-                sub.getMembershipPlan().getPrice().getAmount(), // 청구 금액(월 기준)
                 cycleAnchor,
                 sub.getRetryCount(), // 이번 시도 번호(재시도 경로는 가드가 메시지 attempt 와 일치를 보장)
                 methods);
@@ -365,7 +362,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
 
     /**
      * 결제수단을 순차로 시도한다(기본→보조 폴백).
-     * - 트랜잭션을 스스로 관리하지 않는다. 재시도 경로는 트랜잭션 밖에서, 스윕은 배치 트랜잭션 안에서 호출한다.
+     * - 트랜잭션 밖에서 호출한다. 결제사 응답을 기다리는 동안 커넥션과 락을 쥐지 않는다.
      * - 각 시도는 PG 호출 전에 PENDING 을 먼저 커밋한다(BillingAttemptRecorder 주석 참고).
      */
     private ChargeOutcome attemptCharge(ChargePlan plan) {
@@ -380,10 +377,13 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             String merchantUid =
                     RebillMerchantUid.create(plan.subscriptionId(), plan.cycleAnchor(), plan.attempt(), method.getId());
 
-            Long paymentId;
+            Optional<BillingAttemptRecorder.OpenedAttempt> opened;
             try {
-                paymentId = attemptRecorder.openAttempt(
-                        plan.userId(), plan.planId(), method.getId(), merchantUid, new Money(plan.amount(), currency));
+                opened = attemptRecorder.openAttempt(plan, method.getId(), merchantUid);
+            } catch (PessimisticLockingFailureException e) {
+                // 기록을 남기지 못했으니 청구하지 않는다. 아직 청구 대상이면 스윕이 다시 뽑는다.
+                log.info("청구 기록 경합 skip - subscriptionId: {}", plan.subscriptionId());
+                return ChargeOutcome.skipped();
             } catch (DataIntegrityViolationException dup) {
                 if (attemptRecorder.isClosedWithoutPayment(merchantUid)) {
                     // 직전 실행이 이 수단으로 시도했다 거절당한 뒤 끊겼거나(재배달/스윕 재진입), 응답을 못 받은 시도를
@@ -401,15 +401,20 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
                         "중복 청구 시도 차단(merchant_uid 선점됨) - subscriptionId: {}, merchantUid: {}",
                         plan.subscriptionId(),
                         merchantUid);
-                return ChargeOutcome.duplicate();
+                return ChargeOutcome.skipped();
             }
+            if (opened.isEmpty()) {
+                log.info("청구 직전에 해지되거나 갱신된 구독 건너뜀 - subscriptionId: {}", plan.subscriptionId());
+                return ChargeOutcome.skipped();
+            }
+            Long paymentId = opened.get().paymentId();
 
             try { // 청구 시도
                 PaymentGateway.ChargeResult cr = paymentGateway.chargeWithSavedMethod(
                         String.valueOf(plan.userId()), // 고객 식별자(예시: 내부 ID 사용)
                         method.getProviderMethodId(), // 저장 결제수단 ID
                         merchantUid, // 결정적 주문번호(중복 청구 시 게이트웨이도 거절)
-                        plan.amount(), // 청구 금액
+                        opened.get().amount(), // 청구 금액
                         currency, // 통화
                         "OTT 멤버십 정기결제" // 설명(카카오페이 알림톡의 상품명으로 그대로 보인다)
                         );
@@ -447,7 +452,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      * - 성공: 결제 확정 + 기간/next_billing_at 연장, 재시도 카운트 리셋
      * - 확정 실패: PAST_DUE 전환 후 MQ 지연 큐에 건별 재시도 예약(1차 3h, 2차 24h),
      *   3회 소진 시 해지+메일. 발행과 메일은 커밋 뒤에 나가고, 발행이 실패하면 스윕이 +3일에 이어받는다.
-     * - 미확정/중복: 아무것도 바꾸지 않는다. retryCount 를 올리면 다음 시도가 새 merchant_uid 로
+     * - 미확정/건너뜀: 아무것도 바꾸지 않는다. retryCount 를 올리면 다음 시도가 새 merchant_uid 로
      *   또 청구돼 이중 청구가 되고, 상태를 바꾸면 대사가 확정할 때 기준이 흔들린다.
      *
      * @param payment 잠근 PENDING 결제. 성공일 때만 쓰며 그 밖에는 null 이다
@@ -455,7 +460,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
     private void applyChargeOutcome(
             MembershipSubscription sub, Payment payment, ChargeOutcome outcome, LocalDateTime now) {
         switch (outcome.result()) {
-            case AMBIGUOUS, DUPLICATE -> {
+            case AMBIGUOUS, SKIPPED -> {
                 return;
             }
             case CHARGED -> {
@@ -722,20 +727,14 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
      * 청구 계획 — 트랜잭션 밖에서 PG 를 호출하기 위해 구독에서 뽑아둔 값들.
      */
     public record ChargePlan(
-            Long subscriptionId,
-            Long userId,
-            Long planId,
-            long amount,
-            LocalDateTime cycleAnchor,
-            int attempt,
-            List<PaymentMethod> methods) {}
+            Long subscriptionId, Long userId, LocalDateTime cycleAnchor, int attempt, List<PaymentMethod> methods) {}
 
     /**
      * 청구 결과
      * - CHARGED: 승인 확인됨
      * - DECLINED: 모든 결제수단이 명시적으로 거절됨(던닝 진행 대상)
      * - AMBIGUOUS: 승인 여부 불명(던닝 진행 금지, 대사가 판단)
-     * - DUPLICATE: 같은 시도가 이미 기록됨(중복 배달, 아무것도 하지 않음)
+     * - SKIPPED: 청구하지 않음(같은 시도가 이미 기록됨, 청구 직전에 해지·재결제됨, 락 경합). 아무것도 하지 않는다
      */
     public record ChargeOutcome(
             Result result,
@@ -749,7 +748,7 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             CHARGED,
             DECLINED,
             AMBIGUOUS,
-            DUPLICATE
+            SKIPPED
         }
 
         static ChargeOutcome charged(Long paymentId, PaymentGateway.ChargeResult cr) {
@@ -765,8 +764,8 @@ public class RecurringBillingService { // 정기결제 스케줄러 서비스
             return new ChargeOutcome(Result.AMBIGUOUS, null, null, null, null, null, null);
         }
 
-        static ChargeOutcome duplicate() {
-            return new ChargeOutcome(Result.DUPLICATE, null, null, null, null, null, null);
+        static ChargeOutcome skipped() {
+            return new ChargeOutcome(Result.SKIPPED, null, null, null, null, null, null);
         }
     }
 }

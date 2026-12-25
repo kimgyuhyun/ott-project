@@ -919,7 +919,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
      * 환불 반영(공통) — 결제를 REFUNDED 로 바꾸고, 그 결제가 구독에 준 것만 되돌린다.
      * - 구독에는 다른 결제로 낸 기간이 함께 들어 있을 수 있다. 통째로 해지하면 환불하지 않은 결제의 기간까지 사라진다.
      * - 기간을 준 결제(체크아웃·재청구): 그 결제의 플랜 기간만큼 뺀다. 남는 기간이 없으면 즉시 해지한다.
-     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 차액 뒤에 낸 다른 결제가 있으면 플랜도 그대로 둔다.
+     * - 차액 결제: 기간은 그대로 두고 올리기 전 플랜으로 되돌린다. 차액 뒤에 낸 다른 결제가 있으면 플랜도 그대로 두고,
+     *   그 결제까지 환불될 때 되돌린다.
      * - 구독에 반영하지 않은 결제(UNAPPLIED_REFUND_PURPOSE)는 되돌릴 것이 없어 제외한다.
      * - 확정된 적 없는 결제(SUCCEEDED 가 아님)는 구독에 준 것이 없으므로 결제 상태만 바꾼다.
      *
@@ -940,6 +941,7 @@ public class PaymentCommandService { // 결제 쓰기 서비스
                 } else {
                     deductRefundedPeriod(payment, sub, now);
                 }
+                revertEarlierUpgrades(payment, sub);
             });
         }
         log.info(
@@ -986,7 +988,8 @@ public class PaymentCommandService { // 결제 쓰기 서비스
             return; // 그사이 더 낮은 플랜으로 바뀌었다. 되돌리면 환불이 플랜을 올리게 된다
         }
         // 차액 뒤에 성공한 갱신·새 결제·다른 차액은 이 차액과 별개로 낸 돈이라, 플랜을 낮추면 그 결제로 산 것이 사라진다.
-        // 결과를 모르는 재청구도 차액 뒤에 시작했으면 올린 플랜 요금으로 나간 것이라 센다(먼저 시작했으면 올리기 전 요금이다).
+        // 재청구는 차액 뒤에 시작했으면 올린 플랜 요금으로 나간 것이라 결과를 몰라도 센다(먼저 시작했으면 언제 성공했든 올리기 전
+        // 요금이다).
         boolean paidAgain =
                 paymentRepository
                         .findSucceededOrRebillingAfter(payment.getUser().getId(), payment.getPaidAt())
@@ -999,6 +1002,16 @@ public class PaymentCommandService { // 결제 쓰기 서비스
         sub.changePlanTo(previous.get());
         subscriptionRepository.save(sub);
         log.info("차액 환불로 플랜 되돌림 - subscriptionId: {}, paymentId: {}", sub.getId(), payment.getId());
+    }
+
+    /** 먼저 환불했지만 이번에 환불한 결제 때문에 플랜을 유지했던 차액을 다시 판정한다. 남은 근거가 없으면 그때 되돌린다. */
+    private void revertEarlierUpgrades(Payment refunded, MembershipSubscription sub) {
+        if (sub.getStatus() == MembershipSubscriptionStatus.CANCELED) {
+            return; // 남은 기간이 없다
+        }
+        paymentRepository.findRefundedProrations(refunded.getUser().getId()).stream()
+                .filter(earlier -> !earlier.getId().equals(refunded.getId()) && !isUnapplied(earlier.getId()))
+                .forEach(earlier -> revertProrationUpgrade(earlier, sub));
     }
 
     /** 차액 결제 메타데이터에 남긴 올리기 전 플랜 코드(ProrationPaymentService 가 결제창을 열 때 기록한다). */

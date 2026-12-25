@@ -105,6 +105,8 @@ class RecurringBillingServiceTest {
 
     private static final long SUB_ID = 10L;
     private static final long PAYMENT_ID = 777L;
+    private static final Optional<BillingAttemptRecorder.OpenedAttempt> OPENED =
+            Optional.of(new BillingAttemptRecorder.OpenedAttempt(PAYMENT_ID, 9900L));
 
     private MembershipSubscription sub;
 
@@ -261,8 +263,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard(); // given 밖에서 먼저 생성(중첩 스터빙 방지)
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willThrow(new PaymentGateway.ChargeException(
@@ -288,8 +289,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard(); // given 밖에서 먼저 생성(중첩 스터빙 방지)
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willThrow(new PaymentGateway.ChargeException(
@@ -316,8 +316,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard(); // given 밖에서 먼저 생성(중첩 스터빙 방지)
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
@@ -345,8 +344,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
@@ -355,7 +353,7 @@ class RecurringBillingServiceTest {
         service.retryBilling(SUB_ID, 1);
 
         InOrder order = inOrder(attemptRecorder, paymentGateway);
-        order.verify(attemptRecorder).openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class));
+        order.verify(attemptRecorder).openAttempt(any(), anyLong(), anyString());
         order.verify(paymentGateway)
                 .chargeWithSavedMethod(anyString(), anyString(), anyString(), anyLong(), anyString(), anyString());
     }
@@ -369,7 +367,7 @@ class RecurringBillingServiceTest {
         given(card.getId()).willReturn(100L);
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString()))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
         given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(false); // 아직 진행 중인 시도
 
@@ -386,7 +384,7 @@ class RecurringBillingServiceTest {
     @DisplayName("이미 거절된 수단으로 재진입 - 중복으로 막지 말고 다음 수단으로 이어간다")
     void resumesWithNextMethodWhenPreviousAttemptAlreadyDeclined() {
         // 직전 실행이 1번 수단으로 시도했다 거절당한 뒤 끊긴 상황(롤링 배포 중 재배달 등).
-        // 여기서 DUPLICATE 로 중단하면 스윕이 몇 번을 돌아도 같은 지점에서 멈춰 구독이 고착된다.
+        // 여기서 중단하면 스윕이 몇 번을 돌아도 같은 지점에서 멈춰 구독이 고착된다.
         PaymentMethod primary = mock(PaymentMethod.class);
         given(primary.getId()).willReturn(100L);
         PaymentMethod backup = mock(PaymentMethod.class);
@@ -399,11 +397,10 @@ class RecurringBillingServiceTest {
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(primary, backup));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(100L), anyString(), any(Money.class)))
+        given(attemptRecorder.openAttempt(any(), eq(100L), anyString()))
                 .willThrow(new DataIntegrityViolationException("ux_payments_merchant_uid"));
         given(attemptRecorder.isClosedWithoutPayment(anyString())).willReturn(true); // 이미 FAILED 로 닫힌 시도
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), eq(200L), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), eq(200L), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_backup"), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
@@ -422,8 +419,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willThrow(new PaymentGateway.ChargeException(
@@ -455,8 +451,7 @@ class RecurringBillingServiceTest {
         given(subscriptionRepository.findByIdForUpdate(SUB_ID)).willReturn(Optional.of(sub));
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(primary, backup)); // 기본 → 보조 순서
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), eq("pm_primary"), anyString(), anyLong(), anyString(), anyString()))
                 .willThrow(new PaymentGateway.ChargeException(
@@ -473,8 +468,8 @@ class RecurringBillingServiceTest {
         assertThat(sub.getRetryCount()).isZero();
         verifyNoInteractions(billingRetryPublisher);
         // 아임포트는 실패한 시도에도 merchant_uid 를 소진시킨다. 수단마다 값이 달라야 폴백이 산다.
-        verify(attemptRecorder).openAttempt(anyLong(), anyLong(), eq(100L), anyString(), any(Money.class));
-        verify(attemptRecorder).openAttempt(anyLong(), anyLong(), eq(200L), anyString(), any(Money.class));
+        verify(attemptRecorder).openAttempt(any(), eq(100L), anyString());
+        verify(attemptRecorder).openAttempt(any(), eq(200L), anyString());
     }
 
     @Test
@@ -643,8 +638,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);
@@ -652,10 +646,14 @@ class RecurringBillingServiceTest {
 
         service.runRecurringBilling();
 
-        // 매퍼 객체를 그대로 청구하면 플랜 가격을 읽는 순간 NPE 로 배치 전체가 죽는다(경보 BillingBatchStalled)
-        ArgumentCaptor<Money> charged = ArgumentCaptor.forClass(Money.class);
-        verify(attemptRecorder).openAttempt(anyLong(), anyLong(), anyLong(), anyString(), charged.capture());
-        assertThat(charged.getValue().getAmount()).isEqualTo(9900L); // 플랜에서 읽은 청구 금액
+        // 매퍼 객체로 계획을 세우면 청구 주기를 알 수 없다. JPA 로 읽은 구독의 종료일이 계획에 들어가야 한다
+        ArgumentCaptor<RecurringBillingService.ChargePlan> planned =
+                ArgumentCaptor.forClass(RecurringBillingService.ChargePlan.class);
+        verify(attemptRecorder).openAttempt(planned.capture(), anyLong(), anyString());
+        assertThat(planned.getValue().cycleAnchor()).isEqualTo(originalEnd);
+        // 결제사에는 기록을 남길 때 정한 금액을 청구한다
+        verify(paymentGateway)
+                .chargeWithSavedMethod(anyString(), anyString(), anyString(), eq(9900L), anyString(), anyString());
         // 상태 전이도 관리 엔티티에서 일어나야 저장된다(매퍼 객체는 변경 감지 대상이 아니다)
         assertThat(sub.getStatus()).isEqualTo(MembershipSubscriptionStatus.ACTIVE);
         assertThat(sub.getEndAt()).isEqualTo(originalEnd.plusMonths(1));
@@ -683,8 +681,7 @@ class RecurringBillingServiceTest {
         PaymentMethod card = savedCard();
         given(paymentMethodRepository.findByUser_IdAndDeletedAtIsNullOrderByIsDefaultDescPriorityAsc(1L))
                 .willReturn(List.of(card));
-        given(attemptRecorder.openAttempt(anyLong(), anyLong(), anyLong(), anyString(), any(Money.class)))
-                .willReturn(PAYMENT_ID);
+        given(attemptRecorder.openAttempt(any(), anyLong(), anyString())).willReturn(OPENED);
         given(paymentGateway.chargeWithSavedMethod(
                         anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
                 .willReturn(cr);

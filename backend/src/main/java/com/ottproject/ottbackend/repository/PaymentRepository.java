@@ -28,12 +28,20 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> { // 결
 
     List<Payment> findByUser_IdAndStatus(Long userId, PaymentStatus status); // 환불 보정이 남은 유효 결제를 확인
 
-    // 차액 환불용: after 뒤에 성공한 결제와, after 뒤에 시작해 아직 결과를 모르는 재청구(RebillMerchantUid)
-    @Query("select p from Payment p where p.user.id = :userId and ("
-            + "(p.status = com.ottproject.ottbackend.enums.PaymentStatus.SUCCEEDED and p.paidAt > :after)"
+    // 차액 환불용: after 뒤에 낸 결제. 재청구(RebillMerchantUid)는 요금이 시작할 때 정해지므로 성공 시각이 아니라 시작 시각으로
+    // 세고, 아직 결과를 모르는 것도 포함한다.
+    @Query("select p from Payment p where p.user.id = :userId"
+            + " and (p.status = com.ottproject.ottbackend.enums.PaymentStatus.SUCCEEDED"
             + " or (p.status = com.ottproject.ottbackend.enums.PaymentStatus.PENDING"
-            + " and p.providerSessionId like 'rebill%' and p.createdAt > :after))")
+            + " and p.providerSessionId like 'rebill%'))"
+            + " and (case when p.providerSessionId like 'rebill%' then p.createdAt else p.paidAt end) > :after")
     List<Payment> findSucceededOrRebillingAfter(@Param("userId") Long userId, @Param("after") LocalDateTime after);
+
+    // 환불된 차액 결제. 확정된 적 없이 환불로 끝난 결제(paidAt 없음)는 플랜을 올린 적이 없어 뺀다.
+    @Query("select p from Payment p where p.user.id = :userId"
+            + " and p.status = com.ottproject.ottbackend.enums.PaymentStatus.REFUNDED"
+            + " and p.providerSessionId like 'proration%' and p.paidAt is not null")
+    List<Payment> findRefundedProrations(@Param("userId") Long userId);
 
     // 대사 배치용: 특정 상태이면서 생성 시각이 구간 내인 결제 조회(오래된 PENDING 정리)
     List<Payment> findByStatusAndCreatedAtBetween(PaymentStatus status, LocalDateTime from, LocalDateTime to);

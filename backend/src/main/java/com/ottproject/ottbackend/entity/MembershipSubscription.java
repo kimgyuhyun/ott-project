@@ -177,6 +177,14 @@ public class MembershipSubscription { // 멤버쉽 구독
     }
 
     /**
+     * 청구 주기를 가리키는 값. endAt 은 청구가 성공할 때만 움직인다. nextBillingAt 은 실패할 때마다 밀리므로
+     * endAt 이 없는 무기한 구독에서만 대신 쓴다. 둘 다 없으면 null 이고, 주기를 구분할 수 없어 청구하지 않는다.
+     */
+    public LocalDateTime billingCycleAnchor() {
+        return endAt != null ? endAt : nextBillingAt;
+    }
+
+    /**
      * 청구 성공 반영 — 기간 연장과 던닝 상태 초기화를 한 번에 한다.
      * - endAt/nextBillingAt/status/retryCount/lastRetryAt/lastError* 는 전부 이 전이에 묶여 있다.
      *   특히 status 를 ACTIVE 로 되돌리면서 retryCount 를 리셋하지 않으면, 다음 실패 때
