@@ -33,7 +33,10 @@ interface AnimeDetailModalProps {
   anime: AnimeListItem; // 목록에서 열 때 넘어오는 애니 목록 아이템(aniId 기준)
   isOpen: boolean; // isOpen은 boolean 타입의 값을 받음 / 모달이 열려있는지 여부를 나타냄
   onClose: () => void; // 매개변수 없이 호출하고, 아무것도 반환하지 않는 함수
+  initialTab?: DetailTab; // 처음 보여줄 탭. 없으면 에피소드
 }
+
+type DetailTab = "episodes" | "reviews" | "shop" | "similar";
 
 /**
  * 애니메이션 상세 정보 모달
@@ -44,6 +47,7 @@ export default function AnimeDetailModal({
   anime,
   isOpen,
   onClose,
+  initialTab,
 }: AnimeDetailModalProps) {
   const [current, setCurrent] = useState<AnimeListItem>(anime);
   return (
@@ -53,6 +57,7 @@ export default function AnimeDetailModal({
       isOpen={isOpen}
       onClose={onClose}
       onSelectAnime={setCurrent}
+      initialTab={current === anime ? initialTab : undefined}
     />
   );
 }
@@ -65,6 +70,7 @@ function AnimeDetailModalBody({
   isOpen,
   onClose,
   onSelectAnime,
+  initialTab = "episodes",
 }: AnimeDetailModalProps & {
   onSelectAnime: (anime: AnimeListItem) => void;
 }) {
@@ -88,9 +94,7 @@ function AnimeDetailModalBody({
   } | null; // | null의 의미는 유니온 타입. WatchHistory는 객체이거나 null일 수 있다는것
   // 시청기록이 있으면 객체, 없으면 null
   const router = useRouter(); // useRouter() 함수를 호출해 반환된 router 객체를 재할당 불가 변수 roter에 저장함
-  const [activeTab, setActiveTab] = useState<
-    "episodes" | "reviews" | "shop" | "similar"
-  >("episodes");
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   // useState는 React Hooks중 하나이고 [값, 함수]를 반환해주고 이때 반환해주는 함수는 상태 변경 함수임
   // useState<'episodes' | 'reviews' | 'shop' | 'similar'>('episodes')의 뜻은
   // usetState 리턴 값의 타입은 episodes, reviews, shop, similar 중 하나만 가능하고 기본값은 'episodes'로 설정한다는뜻

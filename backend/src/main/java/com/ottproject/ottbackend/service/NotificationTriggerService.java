@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
  * - 비즈니스 로직과 알림 로직을 분리하여 관리
  *
  * 메서드 개요
- * - triggerEpisodeUpdateNotification: 에피소드 업데이트 시 알림 생성
+ * - triggerEpisodeUpdateNotification: 에피소드 공개 시 알림 생성
  * - triggerCommentLikeNotification: 댓글 좋아요 시 알림 생성
  * - triggerCommentReplyNotification: 댓글 작성 시 알림 생성
  */
@@ -35,9 +35,9 @@ public class NotificationTriggerService {
     private final AnimeFavoriteRepository animeFavoriteRepository;
 
     /**
-     * 에피소드 업데이트 시 알림 생성
+     * 에피소드 공개 시 알림 생성
      *
-     * @param episode 새로 생성된 에피소드
+     * @param episode 공개된 에피소드
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void triggerEpisodeUpdateNotification(Episode episode) {
@@ -196,12 +196,16 @@ public class NotificationTriggerService {
                 log.info("🔔 [TRIGGER] 일반 댓글 감지");
             }
 
-            // 2. 리뷰 작성자에게 알림 (자신의 리뷰가 아닌 경우만)
+            // 2. 리뷰 작성자에게 알림 (자신의 리뷰가 아니고, 원댓글 작성자로 이미 알리지 않은 경우만)
             Long reviewUserId = comment.getReview().getUser().getId();
+            boolean notifiedAsParent = comment.getParent() != null
+                    && comment.getParent().getUser().getId().equals(reviewUserId);
 
             log.info("🔔 [TRIGGER] 리뷰 작성자: {}, 댓글 작성자: {}", reviewUserId, actorId);
 
-            if (!reviewUserId.equals(actorId)) {
+            if (notifiedAsParent) {
+                log.info("🔔 [TRIGGER] 리뷰 작성자가 원댓글 작성자와 같아 알림을 하나만 보냄: 사용자 {}", reviewUserId);
+            } else if (!reviewUserId.equals(actorId)) {
                 Long contentId = comment.getId();
 
                 log.info("🔔 [TRIGGER] 리뷰 댓글 알림 생성 호출 - 대상: {}, 활동자: {}, 댓글: {}", reviewUserId, actorName, contentId);

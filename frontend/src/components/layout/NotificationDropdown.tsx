@@ -159,7 +159,7 @@ export default function NotificationDropdown({
       notification.data.animeId
     ) {
       if (notification.data.contentType === "REVIEW_COMMENT") {
-        window.location.href = `/anime/${notification.data.animeId}#reviews`;
+        window.location.href = `/?animeId=${notification.data.animeId}&tab=reviews`;
       } else if (notification.data.contentType === "EPISODE_COMMENT") {
         window.location.href = `/player?animeId=${notification.data.animeId}&episodeId=${notification.data.episodeId}#comments`;
       }

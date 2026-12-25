@@ -41,8 +41,7 @@ public class AdminEpisodeService {
     /**
      * 에피소드 등록
      *
-     * 알림은 저장이 끝난 뒤에 발송한다. 트리거는 REQUIRES_NEW 로 별도 트랜잭션에서 돌기 때문에
-     * 아직 flush 되지 않은 에피소드는 알림 쪽에서 보이지 않는다.
+     * 등록한 회차는 비공개로 시작하므로 알리지 않는다. 알림은 공개할 때(updateEpisode) 나간다.
      */
     public AdminEpisodeDetailDto createEpisode(Long animeId, EpisodeCreateRequest request) {
         Anime anime = animeRepository
@@ -76,8 +75,6 @@ public class AdminEpisodeService {
         Episode saved = episodeRepository.saveAndFlush(episode);
         log.info("에피소드 등록 - animeId: {}, episodeNumber: {}", animeId, saved.getEpisodeNumber());
 
-        notificationTriggerService.triggerEpisodeUpdateNotification(saved);
-
         // 상세 공용부에 에피소드 목록이 포함되므로 커밋 후 무효화한다.
         animeCacheService.evictDetail(animeId);
 
@@ -106,7 +103,8 @@ public class AdminEpisodeService {
      * 전달하지 않은(null) 필드는 그대로 둔다. save() 를 부르지 않는 것은 이 프로젝트 관례다 —
      * 영속 엔티티라 더티 체킹이 커밋 시점에 UPDATE 를 만든다(AnimeCurationService.update 참고).
      *
-     * 알림은 보내지 않는다. 이건 새 화수가 아니라 기존 화수의 수정이라, 찜한 사용자에게 다시 알리면 스팸이 된다.
+     * 비공개에서 공개로 바뀔 때만 찜한 사용자에게 알린다. 그 밖의 수정까지 알리면 스팸이 된다.
+     * 숨긴 작품이나 숨긴 회차는 공개로 바꿔도 볼 수 없으므로 알리지 않는다.
      */
     public AdminEpisodeDetailDto updateEpisode(Long animeId, Long episodeId, EpisodeUpdateRequest request) {
         Episode episode = episodeRepository
@@ -126,10 +124,18 @@ public class AdminEpisodeService {
         applyIfPresent(request.getThumbnailUrl(), "썸네일 URL", episode::setThumbnailUrl);
         applyIfPresent(request.getVideoUrl(), "영상 URL", episode::setVideoUrl);
 
+        boolean wasReleased = Boolean.TRUE.equals(episode.getIsReleased());
         if (request.getIsActive() != null) episode.setIsActive(request.getIsActive());
         if (request.getIsReleased() != null) episode.setIsReleased(request.getIsReleased());
 
         log.info("에피소드 수정 - animeId: {}, episodeId: {}", animeId, episodeId);
+
+        boolean nowReleased = !wasReleased && Boolean.TRUE.equals(episode.getIsReleased());
+        boolean hidden = Boolean.FALSE.equals(episode.getIsActive())
+                || Boolean.FALSE.equals(episode.getAnime().getIsActive());
+        if (nowReleased && !hidden) {
+            notificationTriggerService.triggerEpisodeUpdateNotification(episode);
+        }
 
         // 상세 공용부에 에피소드 목록이 포함되므로 커밋 후 무효화한다.
         animeCacheService.evictDetail(animeId);

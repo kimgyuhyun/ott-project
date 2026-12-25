@@ -61,6 +61,7 @@ export default function HomeClient({
   const [selectedAnime, setSelectedAnime] = useState<AnimeListItem | null>(
     null,
   );
+  const [openReviewsTab, setOpenReviewsTab] = useState(false);
   const [animeList] = useState<Anime[]>(initialAnimeList);
   const [recommendedAnime] = useState<Anime[]>(initialRecommendedAnime);
   const [popularAnime] = useState<Anime[]>(initialPopularAnime);
@@ -259,6 +260,22 @@ export default function HomeClient({
     checkAuthStatus();
   }, [isAuthenticated, login]);
 
+  // 알림이 보내는 /?animeId=…&tab=reviews 로 들어오면 그 작품의 상세를 연다.
+  // 읽은 뒤에는 주소에서 지워, 새로고침할 때 닫은 상세가 다시 열리지 않게 한다.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const animeId = Number(params.get("animeId"));
+    if (!animeId) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    getAnimeDetail(animeId)
+      .then((detail) => {
+        setSelectedAnime(detail);
+        setOpenReviewsTab(params.get("tab") === "reviews");
+        setIsModalOpen(true);
+      })
+      .catch(() => alert("작품 정보를 불러올 수 없습니다."));
+  }, []);
+
   const recordUserActivity = async (animeId: number, activityType: string) => {
     try {
       const params = new URLSearchParams();
@@ -313,6 +330,7 @@ export default function HomeClient({
     } catch {
       setSelectedAnime(coerceToAnime(anime));
     } finally {
+      setOpenReviewsTab(false);
       setIsModalOpen(true);
     }
   };
@@ -465,6 +483,7 @@ export default function HomeClient({
           anime={selectedAnime}
           isOpen={isModalOpen}
           onClose={() => setIsModalOpen(false)}
+          initialTab={openReviewsTab ? "reviews" : undefined}
         />
       )}
     </div>

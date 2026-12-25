@@ -19,7 +19,7 @@ import org.springframework.test.context.TestPropertySource;
  * NotificationRepository 의 중복 알림 검사 쿼리 검증
  *
  * 왜 이 테스트가 필요한가
- * - countDuplicateNotifications 는 data(JSON TEXT)를 LIKE 로 훑는 네이티브 쿼리다.
+ * - countNotifications 와 countDuplicateNotifications 는 data(JSON TEXT)를 LIKE 로 훑는 네이티브 쿼리다.
  *   문자열 매칭이라 키가 없거나 경계가 없으면 조용히 틀린 답을 내는데, 아무도 실행해 본 적이 없었다.
  *
  * 이 자리에서 잡은 회귀 2건(방향이 서로 반대다)
@@ -119,8 +119,8 @@ class NotificationRepositoryTest {
     void ignoresOtherNotificationTypes() {
         persistCommentActivity(123L);
 
-        long count = notificationRepository.countDuplicateNotifications(
-                user.getId(), NotificationType.EPISODE_UPDATE.name(), "123");
+        long count =
+                notificationRepository.countNotifications(user.getId(), NotificationType.EPISODE_UPDATE.name(), "123");
 
         assertThat(count).isZero();
     }
@@ -158,8 +158,21 @@ class NotificationRepositoryTest {
     void countsDuplicateForEpisodeUpdate() {
         persist(Notification.createEpisodeUpdateNotification(user, "제목", 3, 7L, 42L));
 
-        long count = notificationRepository.countDuplicateNotifications(
-                user.getId(), NotificationType.EPISODE_UPDATE.name(), "42");
+        long count =
+                notificationRepository.countNotifications(user.getId(), NotificationType.EPISODE_UPDATE.name(), "42");
+
+        assertThat(count).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("에피소드 알림은 읽었어도 센다 - 회차를 다시 공개해도 또 알리지 않는다")
+    void countsReadEpisodeUpdate() {
+        persist(Notification.createEpisodeUpdateNotification(user, "제목", 3, 7L, 42L))
+                .markAsRead();
+        entityManager.flush();
+
+        long count =
+                notificationRepository.countNotifications(user.getId(), NotificationType.EPISODE_UPDATE.name(), "42");
 
         assertThat(count).isEqualTo(1);
     }
@@ -169,8 +182,8 @@ class NotificationRepositoryTest {
     void episodeUpdateDoesNotMatchOnIdPrefix() {
         persist(Notification.createEpisodeUpdateNotification(user, "제목", 3, 7L, 42L));
 
-        long count = notificationRepository.countDuplicateNotifications(
-                user.getId(), NotificationType.EPISODE_UPDATE.name(), "4");
+        long count =
+                notificationRepository.countNotifications(user.getId(), NotificationType.EPISODE_UPDATE.name(), "4");
 
         assertThat(count).isZero();
     }
