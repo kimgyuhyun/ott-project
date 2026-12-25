@@ -134,3 +134,21 @@ tests:
             exp_annotations:
               summary: '백엔드 두 대 모두 수집 중단'
               description: 'Prometheus 타깃과 네트워크, 서비스 접근성을 즉시 확인한다.'
+  - name: DLT 첫 유입
+    interval: 15s
+    input_series:
+      - series: 'kafka_dlt_published_total{job="ott-backend",instance="ott-app:8090",project="ott",topic="payment.succeeded.DLT"}'
+        values: '0x4 1x20'
+      - series: 'kafka_dlt_published_total{job="ott-backend",instance="ott-app-2:8090",project="ott",topic="payment.succeeded.DLT"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: KafkaDlqInflow
+        exp_alerts: []
+      - eval_time: 120s
+        alertname: KafkaDlqInflow
+        exp_alerts:
+          - exp_labels: {topic: payment.succeeded.DLT, severity: critical}
+            exp_annotations:
+              summary: 'DLQ 유입 — payment.succeeded.DLT'
+              description: '최근 24시간 동안 1건이 DLT 로 넘어갔다. 소비자가 재시도(1초 × 3회)를 소진하고 포기한 메시지다. DLT 에는 소비자가 없어 자동 복구되지 않는다 — 원인을 고친 뒤 수동으로 재처리해야 한다.'
