@@ -1977,12 +1977,49 @@ class SubscriptionSettlementTest {
     }
 
     @Test
+    @DisplayName("종료 시각이 지나 갱신을 기다리는 동안 차액을 환불하면 되돌린 플랜의 요금으로 청구한다")
+    void prorationRefundedWhileAwaitingRenewal_chargesRevertedPlan() {
+        Long userId = subscriber("refund-in-grace@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        endedMinutesAgo(userId, 5);
+
+        refundByUser(userId, proration);
+        assertThat(planCode(userId)).isEqualTo(basic);
+
+        recurringBillingService.runRecurringBilling();
+        assertThat(prorationAmount(rebillPayment(userId))).isEqualTo(BASIC_PRICE);
+        assertRenewedExactlyOnce(userId);
+    }
+
+    @Test
+    @DisplayName("갱신을 기다리는 동안 이미 시작한 재청구의 결과를 모르면 차액을 환불해도 플랜을 유지한다")
+    void prorationRefundedAfterRenewalStarted_keepsPlan() {
+        Long userId = subscriber("refund-in-grace-pending@example.com");
+        Long proration = prorationCheckout(userId);
+        completeProration(userId, proration, "imp_1");
+        endedMinutesAgo(userId, 5);
+        givenChargeTimesOut();
+        recurringBillingService.runRecurringBilling();
+        assertThat(paymentStatus(rebillPayment(userId))).as("재현 전제").isEqualTo("PENDING");
+
+        refundByUser(userId, proration);
+
+        assertThat(planCode(userId)).isEqualTo(premium);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @DisplayName("차액 환불이 커밋되기 전이면 자동 청구는 환불이 끝나기를 기다린 뒤 되돌린 플랜의 요금으로 청구한다")
-    void chargeWaitsForProrationRefundInProgress() throws Exception {
+    void chargeWaitsForProrationRefundInProgress(boolean periodEnded) throws Exception {
         Long userId = subscriber("refund-in-progress@example.com");
         Long proration = prorationCheckout(userId);
         completeProration(userId, proration, "imp_1");
-        billingDue(userId);
+        if (periodEnded) {
+            endedMinutesAgo(userId, 5);
+        } else {
+            billingDue(userId);
+        }
         ExecutorService pool = Executors.newSingleThreadExecutor();
         CountDownLatch refundApplied = new CountDownLatch(1);
         AtomicReference<Future<?>> refund = new AtomicReference<>();

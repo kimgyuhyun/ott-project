@@ -184,6 +184,16 @@ public class MembershipSubscription { // 멤버쉽 구독
         return endAt != null ? endAt : nextBillingAt;
     }
 
+    /** 종료 시각이 지났지만 갱신 청구를 기다리는 유예 중인가(RENEWAL_GRACE). */
+    public boolean isAwaitingRenewal(LocalDateTime now) {
+        return status == MembershipSubscriptionStatus.ACTIVE
+                && autoRenew
+                && !cancelAtPeriodEnd
+                && endAt != null
+                && endAt.isBefore(now)
+                && !endAt.isBefore(now.minus(RENEWAL_GRACE));
+    }
+
     /**
      * 청구 성공 반영 — 기간 연장과 던닝 상태 초기화를 한 번에 한다.
      * - endAt/nextBillingAt/status/retryCount/lastRetryAt/lastError* 는 전부 이 전이에 묶여 있다.
