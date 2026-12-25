@@ -1,4 +1,5 @@
 import type { CurrentUser, UserResponse } from "@/types/common";
+import { api } from "./index";
 // 동일 오리진 경유 // 프론트엔드와 백엔드가 같은 도메인/포트에서 서비스된다는 뜻
 // 1. 클라이언트가 http://example.com/ -> nginx (80/443 포트)
 // http://exmaple.com/api/auth/login -> nginx (80/443 포트)
@@ -179,6 +180,12 @@ export async function logout() {
   // JSON 상하차가 여기서 일어나는듯
   // 요청은 JavasSCript 객체를 만들고 JSON.stringify()로 JSON 문자열로 변환한뒤 요청본문으로 전달하고 이걸 서버로 전송송
   // 응답은 서버가 JSON 문자열로 보내고 그걸 response.json()으로 JavaScript 객체로 변환함
+}
+
+// 모든 기기에서 로그아웃 API
+// 성공하면 지금 기기를 포함해 이 계정의 모든 세션이 끝난다. 실패하면 지금 기기도 로그인된 채로 남는다.
+export async function logoutAllDevices(): Promise<void> {
+  await api.post("/api/auth/logout-all");
 }
 
 // 회원탈퇴 API

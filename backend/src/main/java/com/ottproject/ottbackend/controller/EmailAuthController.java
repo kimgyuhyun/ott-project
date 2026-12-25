@@ -7,6 +7,7 @@ import com.ottproject.ottbackend.dto.UserResponseDto;
 import com.ottproject.ottbackend.enums.AuthEventType;
 import com.ottproject.ottbackend.enums.AuthProvider;
 import com.ottproject.ottbackend.enums.UserRole;
+import com.ottproject.ottbackend.security.SessionAuthenticationFilter;
 import com.ottproject.ottbackend.security.SessionEventListener;
 import com.ottproject.ottbackend.security.UserSessionRegistry;
 import com.ottproject.ottbackend.service.AuthEventService;
@@ -52,6 +53,7 @@ import org.springframework.web.server.ResponseStatusException;
  * - GET /api/auth/health: 헬스체크
  * - POST /api/auth/login: 로그인(세션)
  * - POST /api/auth/logout: 로그아웃(세션 무효화)
+ * - POST /api/auth/logout-all: 모든 기기에서 로그아웃(세션 사용자)
  * - POST /api/auth/send-verification-code: 인증 코드 발송
  * - POST /api/auth/verify-code: 인증 코드 검증
  * - DELETE /api/auth/withdraw: 회원탈퇴(세션 사용자)
@@ -221,6 +223,8 @@ public class EmailAuthController {
         HttpSession session = request.getSession();
         request.changeSessionId();
         session.setAttribute("userEmail", requestDto.getEmail());
+        // 로그인 시각: 이 시각부터 24시간이 지나면 SessionAuthenticationFilter 가 세션을 끝낸다
+        session.setAttribute(SessionAuthenticationFilter.LOGIN_AT_ATTRIBUTE, System.currentTimeMillis());
         // 이후 요청에서 사용자 조회를 생략하기 위해 식별자와 권한을 세션에 함께 보관한다.
         // role 은 enum 이 아니라 name() 문자열로 저장한다(세션이 Redis 에 직렬화되어 저장되므로).
         session.setAttribute("userId", responseDto.getId());
@@ -318,6 +322,20 @@ public class EmailAuthController {
         return ResponseEntity.ok("로그아웃되었습니다.");
         // ResponseEntity.ok("로그아웃되었습니다.")를 리턴해주는데 이때 상태코드로 200이 들어가고
         // 응답 본문에는 "로그아웃되었습니다." 문자열이 들어있고 전송됨
+    }
+
+    @Operation(summary = "모든 기기에서 로그아웃", description = "현재 사용자의 모든 세션을 끝냅니다.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "성공"),
+        @ApiResponse(responseCode = "401", description = "로그인 필요")
+    })
+    @PostMapping("/logout-all")
+    public ResponseEntity<String> logoutAll(HttpSession session, HttpServletRequest request) {
+        Long userId = securityUtil.requireCurrentUserId(session);
+        // 다른 기기를 먼저 끊는다. 실패하면 예외로 빠져 지금 세션이 남으므로 다시 시도할 수 있다.
+        userSessionRegistry.revokeOthersOrThrow(userId, session.getId());
+        logout(session, request);
+        return ResponseEntity.ok("모든 기기에서 로그아웃되었습니다.");
     }
 
     @Operation(summary = "이메일 인증코드 발송", description = "입력 이메일로 인증코드 전송")

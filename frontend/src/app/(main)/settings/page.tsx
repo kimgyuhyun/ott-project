@@ -6,8 +6,8 @@ import {
   updateUserSettings,
   changePassword,
 } from "@/lib/api/user";
-import { withdraw } from "@/lib/api/auth";
-import { getErrorMessage } from "@/lib/errorMessage";
+import { logoutAllDevices, withdraw } from "@/lib/api/auth";
+import { getErrorMessage, getErrorStatus } from "@/lib/errorMessage";
 import { useAuth } from "@/lib/AuthContext";
 import styles from "./settings.module.css";
 
@@ -156,6 +156,27 @@ export default function SettingsPage() {
     await logout();
   };
 
+  // 모든 기기에서 로그아웃
+  const handleLogoutAll = async () => {
+    try {
+      setIsSaving(true);
+      await logoutAllDevices();
+      // 서버가 이 기기의 세션도 끝냈으므로 남은 로그인 흔적을 지우고 로그아웃과 같은 화면으로 보낸다
+      localStorage.removeItem("user");
+      window.location.href = "/";
+    } catch (err) {
+      console.error("모든 기기에서 로그아웃 실패:", err);
+      if (getErrorStatus(err) === 401) {
+        // 이 기기는 이미 로그아웃된 상태다. 다른 기기를 끊으려면 다시 로그인해야 한다
+        alert("로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요.");
+        window.location.href = "/login";
+        return;
+      }
+      alert("모든 기기에서 로그아웃하지 못했습니다. 다시 시도해 주세요.");
+      setIsSaving(false); // 성공 시에는 페이지를 떠나므로 실패 경로에서만 되돌린다
+    }
+  };
+
   // 회원탈퇴
   // 되돌릴 수 없는 작업이라 실행 전에 결과를 명시한 확인을 한 번 받는다.
   const handleWithdraw = async () => {
@@ -251,7 +272,8 @@ export default function SettingsPage() {
                   로그아웃
                 </button>
                 <button
-                  onClick={handleLogout}
+                  onClick={handleLogoutAll}
+                  disabled={isSaving}
                   className={styles.logoutAllButton}
                 >
                   모든 기기에서 로그아웃

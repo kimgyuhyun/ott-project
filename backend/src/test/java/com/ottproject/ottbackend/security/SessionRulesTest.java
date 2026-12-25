@@ -1,0 +1,380 @@
+package com.ottproject.ottbackend.security;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+
+import com.ottproject.ottbackend.config.SecurityConfig;
+import com.ottproject.ottbackend.controller.EmailAuthController;
+import com.ottproject.ottbackend.controller.SocialAuthController;
+import com.ottproject.ottbackend.controller.WebSliceTestSupport;
+import com.ottproject.ottbackend.dto.UserResponseDto;
+import com.ottproject.ottbackend.entity.User;
+import com.ottproject.ottbackend.enums.UserRole;
+import com.ottproject.ottbackend.handler.OAuth2AuthFailureHandler;
+import com.ottproject.ottbackend.handler.OAuth2AuthSuccessHandler;
+import com.ottproject.ottbackend.repository.UserRepository;
+import com.ottproject.ottbackend.service.AuthEventService;
+import com.ottproject.ottbackend.service.EmailAuthService;
+import com.ottproject.ottbackend.service.LocalUserDetailsService;
+import com.ottproject.ottbackend.service.LoginAttemptService;
+import com.ottproject.ottbackend.service.OAuth2UserService;
+import com.ottproject.ottbackend.service.TurnstileVerifier;
+import com.ottproject.ottbackend.service.UserProfileService;
+import com.ottproject.ottbackend.service.VerificationEmailService;
+import com.ottproject.ottbackend.util.SecurityUtil;
+import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
+import org.springframework.boot.autoconfigure.session.SessionAutoConfiguration;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.serializer.JdkSerializationRedisSerializer;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
+import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
+import org.springframework.security.oauth2.core.endpoint.OAuth2AccessTokenResponse;
+import org.springframework.security.oauth2.core.user.DefaultOAuth2User;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.util.UriComponentsBuilder;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * 로그인 세션의 수명과 끊기 (실제 필터 체인 + 실제 Redis 세션)
+ *
+ * 지키려는 규칙
+ * - 로그인하고 24시간이 지난 세션은 요청이 계속 와도 끝난다. 이메일 로그인과 소셜 로그인이 같다.
+ * - 그래서 사용자별 세션 목록(로그인 때만 24시간으로 갱신)이 세션보다 먼저 사라지지 않고,
+ *   비밀번호 변경과 "모든 기기에서 로그아웃"이 그 사용자의 세션을 빠짐없이 끊는다.
+ *
+ * 세션 만료와 목록은 필터·Spring Session·Redis 의 만료가 맞물려 정해지므로 목으로는 확인되지 않는다.
+ * 요청 사이의 상태는 Redis 와 쿠키에만 있어, 앱 인스턴스가 둘일 때와 조건이 같다.
+ * 서비스와 소셜 제공자만 목이다.
+ */
+@WebMvcTest(controllers = {EmailAuthController.class, SocialAuthController.class})
+@ImportAutoConfiguration({RedisAutoConfiguration.class, SessionAutoConfiguration.class})
+@Import({
+    SecurityConfig.class,
+    SessionAuthenticationFilter.class,
+    SecurityUtil.class,
+    UserSessionRegistry.class,
+    OAuth2AuthSuccessHandler.class,
+    WebSliceTestSupport.class
+})
+@TestPropertySource(
+        properties = {
+            "spring.security.oauth2.client.registration.google.client-id=test",
+            "spring.security.oauth2.client.registration.google.client-secret=test",
+            "spring.security.oauth2.client.registration.kakao.client-id=test",
+            "spring.security.oauth2.client.registration.kakao.client-secret=test",
+            "spring.security.oauth2.client.registration.naver.client-id=test",
+            "spring.security.oauth2.client.registration.naver.client-secret=test"
+        })
+@Testcontainers(disabledWithoutDocker = true)
+@Tag("testcontainers") // testFast 가 제외하는 태그
+class SessionRulesTest {
+
+    @Container
+    @SuppressWarnings("resource") // 컨테이너 수명은 Testcontainers 가 관리한다
+    static final GenericContainer<?> REDIS =
+            new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void redis(DynamicPropertyRegistry registry) {
+        registry.add("spring.data.redis.host", REDIS::getHost);
+        registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+        registry.add("spring.data.redis.password", () -> "");
+    }
+
+    private static final String EMAIL = "member@example.com";
+    private static final Long USER_ID = 20L;
+    private static final String SESSION_KEY_PREFIX = "ott:session:sessions:";
+    private static final String SESSION_LIST_KEY = "ott:user-sessions:v1:" + USER_ID;
+
+    @Autowired
+    private MockMvc mvc;
+
+    @Autowired
+    private StringRedisTemplate redisTemplate;
+
+    @MockitoBean
+    private EmailAuthService emailAuthService;
+
+    @MockitoBean
+    private VerificationEmailService verificationEmailService;
+
+    @MockitoBean
+    private AuthEventService authEventService;
+
+    @MockitoBean
+    private LoginAttemptService loginAttemptService;
+
+    @MockitoBean
+    private TurnstileVerifier turnstileVerifier;
+
+    @MockitoBean
+    private UserProfileService userProfileService;
+
+    @MockitoBean
+    private LocalUserDetailsService localUserDetailsService;
+
+    @MockitoBean
+    private OAuth2UserService oAuth2UserService;
+
+    @MockitoBean
+    private OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> tokenClient;
+
+    @MockitoBean
+    private OAuth2AuthFailureHandler oAuth2AuthFailureHandler;
+
+    @MockitoBean
+    private UserRepository userRepository;
+
+    @BeforeEach
+    void setUp() {
+        redisTemplate.execute((RedisCallback<Void>) connection -> {
+            connection.serverCommands().flushAll();
+            return null;
+        });
+        User member = User.createLocalUser(EMAIL, "encoded", "회원");
+        ReflectionTestUtils.setField(member, "id", USER_ID);
+        given(userRepository.findByEmail(EMAIL)).willReturn(Optional.of(member));
+        given(loginAttemptService.tryAcquireAttempt(anyString())).willReturn(true);
+        given(emailAuthService.login(anyString(), anyString()))
+                .willReturn(UserResponseDto.builder()
+                        .id(USER_ID)
+                        .email(EMAIL)
+                        .role(UserRole.USER)
+                        .build());
+    }
+
+    // ===== 로그인 후 24시간 =====
+
+    @Test
+    @DisplayName("이메일로 로그인한 지 24시간이 지난 세션은 계속 쓰이고 있었어도 끝난다")
+    void emailLoginEndsAfter24Hours() throws Exception {
+        Cookie session = loginByEmail();
+        assertThat(isLoggedIn(session)).isTrue();
+
+        letTimePass(session, Duration.ofHours(23));
+        assertThat(isLoggedIn(session)).as("23시간 뒤").isTrue();
+
+        letTimePass(session, Duration.ofHours(1));
+        assertThat(isLoggedIn(session)).as("24시간 뒤").isFalse();
+        assertThat(sessionKeys()).as("Redis 에 남은 세션").isEmpty();
+    }
+
+    @Test
+    @DisplayName("소셜로 로그인한 지 24시간이 지난 세션도 끝난다")
+    void socialLoginEndsAfter24Hours() throws Exception {
+        Cookie session = loginBySocial();
+        assertThat(isLoggedIn(session)).isTrue();
+
+        letTimePass(session, Duration.ofHours(23));
+        assertThat(isLoggedIn(session)).as("23시간 뒤").isTrue();
+
+        letTimePass(session, Duration.ofHours(1));
+        assertThat(isLoggedIn(session)).as("24시간 뒤").isFalse();
+    }
+
+    @Test
+    @DisplayName("24시간은 세션이 만들어진 때가 아니라 로그인한 때부터 센다")
+    void countsFromLoginNotFromSessionCreation() throws Exception {
+        Cookie session = loginByEmail();
+        shiftBack(session, "creationTime", Duration.ofHours(30)); // 로그인 전부터 쓰던 세션에 로그인한 경우
+
+        assertThat(isLoggedIn(session)).isTrue();
+    }
+
+    @Test
+    @DisplayName("로그인 시각이 없는 세션(배포 때 이미 있던 세션)은 만들어진 지 24시간이 지나면 끝난다")
+    void sessionWithoutLoginTimeUsesCreationTime() throws Exception {
+        Cookie session = loginByEmail();
+        redisTemplate.opsForHash().delete(sessionKey(session), "sessionAttr:loginAt");
+        assertThat(isLoggedIn(session)).as("만든 지 24시간이 안 된 세션").isTrue();
+
+        shiftBack(session, "creationTime", Duration.ofHours(24));
+
+        assertThat(isLoggedIn(session)).as("만든 지 24시간이 지난 세션").isFalse();
+    }
+
+    // ===== 다른 기기 끊기 =====
+
+    @Test
+    @DisplayName("모든 기기에서 로그아웃하면 이메일·소셜로 로그인한 기기와 지금 기기의 세션이 모두 끝난다")
+    void logoutAllEndsEverySession() throws Exception {
+        Cookie phone = loginByEmail();
+        Cookie tablet = loginBySocial();
+        Cookie current = loginByEmail();
+
+        assertThat(status(post("/api/auth/logout-all").cookie(current))).isEqualTo(200);
+
+        assertThat(isLoggedIn(phone)).as("이메일로 로그인한 다른 기기").isFalse();
+        assertThat(isLoggedIn(tablet)).as("소셜로 로그인한 다른 기기").isFalse();
+        assertThat(isLoggedIn(current)).as("지금 기기").isFalse();
+    }
+
+    @Test
+    @DisplayName("하루 넘게 쓰이던 세션이 있어도 모든 기기에서 로그아웃 뒤에는 남지 않는다")
+    void logoutAllLeavesNoLongLivedSession() throws Exception {
+        Cookie old = loginByEmail();
+        letTimePass(old, Duration.ofHours(25));
+        Cookie current = loginByEmail();
+
+        assertThat(status(post("/api/auth/logout-all").cookie(current))).isEqualTo(200);
+
+        assertThat(isLoggedIn(old)).isFalse();
+        assertThat(isLoggedIn(current)).isFalse();
+    }
+
+    @Test
+    @DisplayName("로그인하지 않았으면 모든 기기에서 로그아웃은 401 이다")
+    void logoutAllRequiresLogin() throws Exception {
+        assertThat(status(post("/api/auth/logout-all"))).isEqualTo(401);
+    }
+
+    @Test
+    @DisplayName("비밀번호를 바꾸면 하루 넘게 쓰이던 세션까지 끊기고 지금 기기는 로그인된 채 남는다")
+    void passwordChangeEndsOtherSessionsOnly() throws Exception {
+        Cookie old = loginByEmail();
+        letTimePass(old, Duration.ofHours(25));
+        Cookie phone = loginBySocial();
+        Cookie current = loginByEmail();
+
+        int changed = status(put("/api/auth/settings/change-password")
+                .cookie(current)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"currentPassword\":\"old-password\",\"newPassword\":\"new-password\"}"));
+
+        assertThat(changed).isEqualTo(200);
+        assertThat(isLoggedIn(old)).as("하루 넘게 쓰이던 세션").isFalse();
+        assertThat(isLoggedIn(phone)).as("다른 기기").isFalse();
+        assertThat(isLoggedIn(current)).as("지금 기기").isTrue();
+    }
+
+    // ===== 도우미 =====
+
+    private Cookie loginByEmail() throws Exception {
+        MockHttpServletResponse response = mvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"password\":\"password\"}"))
+                .andReturn()
+                .getResponse();
+        assertThat(response.getStatus()).isEqualTo(200);
+        return sessionCookie(response);
+    }
+
+    /** 인가 요청 → 콜백까지 실제 소셜 로그인 경로를 지난다. 토큰 교환과 회원 정보 조회만 목이다. */
+    private Cookie loginBySocial() throws Exception {
+        given(tokenClient.getTokenResponse(any()))
+                .willReturn(OAuth2AccessTokenResponse.withToken("token")
+                        .tokenType(OAuth2AccessToken.TokenType.BEARER)
+                        .expiresIn(60)
+                        .build());
+        given(oAuth2UserService.loadUser(any()))
+                .willReturn(new DefaultOAuth2User(
+                        List.of(new SimpleGrantedAuthority("ROLE_USER")), Map.of("userEmail", EMAIL), "userEmail"));
+
+        MockHttpServletResponse authorization = mvc.perform(get("/login/oauth2/authorization/kakao"))
+                .andReturn()
+                .getResponse();
+        // 주소에 적힌 state 는 인코딩돼 있다. 콜백에는 풀어서 보낸다.
+        String state = UriComponentsBuilder.fromUriString(authorization.getRedirectedUrl())
+                .build()
+                .getQueryParams()
+                .getFirst("state");
+        MockHttpServletResponse callback = mvc.perform(get("/login/oauth2/code/kakao")
+                        .cookie(sessionCookie(authorization))
+                        .param("code", "code")
+                        .param("state", java.net.URLDecoder.decode(state, StandardCharsets.UTF_8)))
+                .andReturn()
+                .getResponse();
+        assertThat(callback.getRedirectedUrl()).contains("/oauth2/success");
+        return sessionCookie(callback);
+    }
+
+    private static Cookie sessionCookie(MockHttpServletResponse response) {
+        Cookie cookie = response.getCookie("JSESSIONID");
+        assertThat(cookie).as("세션 쿠키").isNotNull();
+        return new Cookie(cookie.getName(), cookie.getValue());
+    }
+
+    private int status(MockHttpServletRequestBuilder request) throws Exception {
+        return mvc.perform(request).andReturn().getResponse().getStatus();
+    }
+
+    /** 보안 필터가 붙인 인증 정보로 답하는 주소다. 비로그인이면 401 이다. */
+    private boolean isLoggedIn(Cookie session) throws Exception {
+        int status = status(get("/api/oauth2/user-info").cookie(session));
+        assertThat(status).isIn(200, 401);
+        return status == 200;
+    }
+
+    private static String sessionKey(Cookie session) {
+        return SESSION_KEY_PREFIX + new String(Base64.getDecoder().decode(session.getValue()), StandardCharsets.UTF_8);
+    }
+
+    private List<String> sessionKeys() {
+        return List.copyOf(redisTemplate.keys(SESSION_KEY_PREFIX + "*"));
+    }
+
+    /**
+     * 그 시간 동안 세션이 계속 쓰인 상황을 만든다. 세션에 적힌 시각을 과거로 밀고,
+     * 로그인 때만 갱신되는 사용자별 세션 목록은 그만큼 만료를 줄인다.
+     */
+    private void letTimePass(Cookie session, Duration elapsed) {
+        shiftBack(session, "creationTime", elapsed);
+        shiftBack(session, "sessionAttr:loginAt", elapsed);
+        Long remaining = redisTemplate.getExpire(SESSION_LIST_KEY);
+        if (remaining > elapsed.toSeconds()) {
+            redisTemplate.expire(SESSION_LIST_KEY, Duration.ofSeconds(remaining - elapsed.toSeconds()));
+        } else {
+            redisTemplate.delete(SESSION_LIST_KEY);
+        }
+    }
+
+    /** 세션 해시의 시각(에포크 밀리초) 필드를 과거로 민다. 필드가 없으면 그대로 둔다. */
+    private void shiftBack(Cookie session, String field, Duration elapsed) {
+        JdkSerializationRedisSerializer serializer = new JdkSerializationRedisSerializer();
+        byte[] key = sessionKey(session).getBytes(StandardCharsets.UTF_8);
+        byte[] hashField = field.getBytes(StandardCharsets.UTF_8);
+        redisTemplate.execute((RedisCallback<Void>) connection -> {
+            Object value = serializer.deserialize(connection.hashCommands().hGet(key, hashField));
+            if (value != null) {
+                long shifted = Instant.ofEpochMilli((Long) value).minus(elapsed).toEpochMilli();
+                connection.hashCommands().hSet(key, hashField, serializer.serialize(shifted));
+            }
+            return null;
+        });
+    }
+}

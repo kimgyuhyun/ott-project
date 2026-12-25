@@ -2,6 +2,7 @@
 
 // 사용자 관련 API 함수들
 
+import { apiFunction as apiCall } from "./index"; // 401 이면 로그인이 풀렸다고 AuthContext 에 알린다
 import type { PagedResponse } from "@/types/common";
 import { getErrorStatus } from "@/lib/errorMessage";
 import type {
@@ -15,40 +16,6 @@ import type {
   MyComment,
   WatchHistoryPage,
 } from "@/types/mypage";
-
-// API 기본 설정: 항상 동일 오리진 프록시 사용
-const API_BASE = "";
-
-// 공통 fetch 함수
-async function apiCall<T>(
-  endpoint: string,
-  options: RequestInit = {},
-): Promise<T> {
-  const url = `${API_BASE}${endpoint}`; // '' + '/api/...' => '/api/...'
-
-  const response = await fetch(url, {
-    ...options,
-    credentials: "include", // 세션 쿠키 포함
-    headers: {
-      "Content-Type": "application/json",
-      ...options.headers,
-    },
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    if (response.status === 401) {
-      // 401 에러는 리다이렉트하지 않고 에러로만 처리
-      throw Object.assign(new Error("UNAUTHORIZED"), {
-        status: 401,
-        body: errorText,
-      });
-    }
-    throw new Error(`API Error: ${response.status} ${errorText}`);
-  }
-
-  return response.json();
-}
 
 // 사용자 프로필 정보 조회
 export async function getUserProfile(): Promise<UserProfile> {

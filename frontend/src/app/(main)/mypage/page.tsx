@@ -3,6 +3,8 @@ import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { useMembershipData } from "@/hooks/useMembershipData";
+import { useAuth } from "@/lib/AuthContext";
+import { getErrorStatus } from "@/lib/errorMessage";
 import AnimeDetailModal from "@/components/anime/AnimeDetailModal";
 import type { AnimeListItem } from "@/types/anime";
 import type {
@@ -80,6 +82,12 @@ const deleteSelectedItems = async <T,>(
 function MyPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { isAuthenticated } = useAuth();
+
+  // 비로그인이거나 보는 중에 로그인이 풀리면 로그인 화면으로 보낸다(undefined 는 아직 확인 중)
+  useEffect(() => {
+    if (isAuthenticated === false) router.replace("/login");
+  }, [isAuthenticated, router]);
 
   const formatRelativeTime = (isoLike?: string) => {
     if (!isoLike) return "";
@@ -181,25 +189,23 @@ function MyPageContent() {
           statsData,
         ] = await Promise.all([
           getUserProfile().catch((e) => {
-            if ((e as Error & { status?: number })?.status === 401) return null;
+            if (getErrorStatus(e) === 401) return null;
             throw e;
           }),
           getUserRecentAnime().catch((e) => {
-            if ((e as Error & { status?: number })?.status === 401)
-              return { items: [] };
+            if (getErrorStatus(e) === 401) return { items: [] };
             throw e;
           }),
           getUserWantList().catch((e) => {
-            if ((e as Error & { status?: number })?.status === 401)
-              return { items: [] };
+            if (getErrorStatus(e) === 401) return { items: [] };
             throw e;
           }),
           getUserBingeList().catch((e) => {
-            if ((e as Error & { status?: number })?.status === 401) return [];
+            if (getErrorStatus(e) === 401) return [];
             throw e;
           }),
           getUserStats().catch((e) => {
-            if ((e as Error & { status?: number })?.status === 401) return null;
+            if (getErrorStatus(e) === 401) return null;
             throw e;
           }),
         ]);
@@ -577,7 +583,8 @@ function MyPageContent() {
     }
   };
 
-  if (isLoading) {
+  // 로그인 화면으로 넘어가는 동안 빈 목록이 보이면 기록이 사라진 것처럼 보인다
+  if (isLoading || isAuthenticated === false) {
     return (
       <div className={styles.mypageContainer}>
         <div className={styles.loadingContainer}>

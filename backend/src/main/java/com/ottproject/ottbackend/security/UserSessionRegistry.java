@@ -30,6 +30,7 @@ import org.springframework.stereotype.Component;
  * - register: 로그인 시 세션 ID 를 사용자 인덱스에 추가
  * - revokeOthers: 탈퇴 시 현재 세션을 제외한 나머지 세션 삭제
  * - revokeOthersKeepingCurrent: 비밀번호 변경 시 나머지 세션 삭제(인덱스는 유지)
+ * - revokeOthersOrThrow: 모든 기기에서 로그아웃 시 나머지 세션 삭제(실패를 숨기지 않음)
  */
 @Slf4j
 @Component
@@ -40,9 +41,10 @@ public class UserSessionRegistry {
     private final SessionRepository<? extends Session> sessionRepository; // 세션 삭제는 Spring Session 공개 API 로만 한다
 
     private static final String KEY_PREFIX = "ott:user-sessions:v1:";
-    // 세션 만료(application-*.yml 의 spring.session.timeout = 86400초)와 맞춘다.
-    // 인덱스가 세션보다 오래 살아도 이득이 없고, 죽은 ID 만 쌓인다.
-    private static final Duration TTL = Duration.ofDays(1);
+    // 로그인 한 번이 유지되는 최대 시간. 쿠키 max-age(application-*.yml, 86400초)와 같다.
+    // SessionAuthenticationFilter 가 이 시간이 지난 세션을 끝내고, 인덱스는 로그인할 때마다 이 시간으로 갱신된다.
+    // 두 값이 같아야 인덱스가 자기가 가리키는 세션보다 먼저 사라지지 않는다. 인덱스가 먼저 사라진 세션은 끊을 수 없다.
+    static final Duration LOGIN_LIFETIME = Duration.ofDays(1);
 
     /**
      * 로그인 시 세션 ID 를 사용자 인덱스에 추가한다.
@@ -55,7 +57,7 @@ public class UserSessionRegistry {
         String key = key(userId);
         try {
             redisTemplate.opsForSet().add(key, sessionId);
-            redisTemplate.expire(key, TTL); // 로그인할 때마다 갱신되어 활성 사용자의 인덱스는 유지된다
+            redisTemplate.expire(key, LOGIN_LIFETIME); // 로그인할 때마다 갱신되어 활성 사용자의 인덱스는 유지된다
         } catch (Exception e) {
             log.error("[SessionRegistry] register 실패 userId={} error={}", userId, e.getMessage(), e);
         }
@@ -102,21 +104,31 @@ public class UserSessionRegistry {
         if (userId == null) {
             return;
         }
-        String key = key(userId);
         try {
-            Set<String> sessionIds = redisTemplate.opsForSet().members(key);
-            if (sessionIds == null) {
-                return;
-            }
-            for (String sessionId : sessionIds) {
-                if (sessionId.equals(currentSessionId)) {
-                    continue;
-                }
-                sessionRepository.deleteById(sessionId);
-                redisTemplate.opsForSet().remove(key, sessionId);
-            }
+            revokeOthersOrThrow(userId, currentSessionId);
         } catch (Exception e) {
             log.error("[SessionRegistry] revokeOthersKeepingCurrent 실패 userId={} error={}", userId, e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 모든 기기에서 로그아웃 시 현재 세션을 제외한 해당 사용자의 모든 세션을 삭제한다.
+     *
+     * - 실패하면 예외를 그대로 던진다. 끊지 못했는데 끊었다고 답하면 사용자가 다른 기기를 확인하지 않는다.
+     * - 인덱스를 통째로 버리지 않고 삭제한 ID 만 뺀다. 그 사이 새로 로그인한 세션이 목록에서 빠지지 않는다.
+     */
+    public void revokeOthersOrThrow(Long userId, String currentSessionId) {
+        String key = key(userId);
+        Set<String> sessionIds = redisTemplate.opsForSet().members(key);
+        if (sessionIds == null) {
+            return;
+        }
+        for (String sessionId : sessionIds) {
+            if (sessionId.equals(currentSessionId)) {
+                continue;
+            }
+            sessionRepository.deleteById(sessionId);
+            redisTemplate.opsForSet().remove(key, sessionId);
         }
     }
 
