@@ -30,6 +30,8 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.user.DefaultOAuth2User;
 import org.springframework.security.oauth2.core.user.OAuth2User;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestTemplate;
 
 /**
  * OAuth2UserService 단위 테스트
@@ -58,6 +60,12 @@ class OAuth2UserServiceTest {
 
     @Mock
     private SocialAccountRepository socialAccountRepository;
+
+    @Mock
+    private TransactionTemplate transactionTemplate; // 생성자 인자. loadUser 를 부르지 않아 쓰이지 않는다
+
+    @Mock
+    private RestTemplate restTemplate; // 생성자 인자. 위와 같다
 
     @InjectMocks
     private OAuth2UserService oAuth2UserService;

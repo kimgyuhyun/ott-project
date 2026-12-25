@@ -94,7 +94,7 @@ docker exec ott-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server
 
 재시작 뒤 원본 토픽의 컨슈머 그룹 lag와 `consumed:payment.succeeded:<eventId>` 마킹을 확인한다. DLT에 이미 보존된 레코드는 원본 토픽 리플레이가 성공해도 삭제되지 않는다. 신규 DLT 유입 여부로 재실패를 판정한다.
 
-2026-12-20 격리 E2E에서 장애로 `payment.succeeded.DLT`에 들어간 이벤트 3건을 위 절차로 다시 처리했다. 내부 SMTP 수신기 3건, Redis 멱등 마킹 3건, 신규 DLT 0건을 확인했다. `KafkaDlqInflow`가 보는 `kafka_producer_topic_record_send_total`의 `topic` 라벨도 `payment.succeeded.DLT`로 3건이었다.
+2026-12-20 격리 E2E에서 장애로 `payment.succeeded.DLT`에 들어간 이벤트 3건을 위 절차로 다시 처리했다. 내부 SMTP 수신기 3건, Redis 멱등 마킹 3건, 신규 DLT 0건을 확인했다. `KafkaDlqInflow`가 당시 보던 `kafka_producer_topic_record_send_total`의 `topic` 라벨도 `payment.succeeded.DLT`로 3건이었다.
 
 ## 다중 인스턴스와 중복 발행
 

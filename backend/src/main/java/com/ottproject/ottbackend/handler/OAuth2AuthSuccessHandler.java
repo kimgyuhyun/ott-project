@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.enums.AuthEventType;
 import com.ottproject.ottbackend.enums.AuthProvider;
 import com.ottproject.ottbackend.repository.UserRepository;
+import com.ottproject.ottbackend.security.SessionAuthenticationFilter;
 import com.ottproject.ottbackend.security.UserSessionRegistry;
 import com.ottproject.ottbackend.service.AuthEventService;
 import com.ottproject.ottbackend.util.ClientRequestUtil;
@@ -52,6 +53,10 @@ public class OAuth2AuthSuccessHandler extends SimpleUrlAuthenticationSuccessHand
             HttpServletRequest request, HttpServletResponse response, Authentication authentication)
             throws IOException, ServletException {
         log.info("OAuth2 로그인 성공");
+
+        // 로그인 시각: 이 시각부터 24시간이 지나면 SessionAuthenticationFilter 가 세션을 끝낸다
+        request.getSession(true)
+                .setAttribute(SessionAuthenticationFilter.LOGIN_AT_ATTRIBUTE, System.currentTimeMillis());
 
         // 소셜 로그인 성공 감사 로그 기록(비동기) - 통계 스냅샷의 원천 데이터가 됨
         authEventService.record(

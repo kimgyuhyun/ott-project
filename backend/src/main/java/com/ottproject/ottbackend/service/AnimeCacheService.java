@@ -86,6 +86,8 @@ public class AnimeCacheService {
                             null, // genreIds
                             null, // minRating
                             null, // year
+                            null, // yearFrom
+                            null, // yearTo
                             null, // quarter
                             null, // type
                             null, // isDub
@@ -106,7 +108,9 @@ public class AnimeCacheService {
         } catch (Exception e) {
             log.error("[Cache][Anime] popular failed key={} error={} - DB 폴백", POPULAR_KEY, e.getMessage(), e);
             return animeQueryService
-                    .list(null, null, null, null, null, null, null, null, null, null, null, null, "rating", 0, 10, null)
+                    .list(
+                            null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                            "rating", 0, 10, null)
                     .getItems();
         }
     }

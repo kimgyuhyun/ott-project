@@ -401,6 +401,21 @@ class RefundIdempotencyTest {
     }
 
     @Test
+    @DisplayName("환불이 실패하면 응답 문구에는 원인을 싣지 않고, 로그에 남도록 예외에 붙인다")
+    void refundFailureHidesCauseFromResponse() {
+        given(playerProgressReadService.sumWatchedSecondsSincePaidEpisodes(eq(userId), any()))
+                .willReturn(0);
+        failGatewayRefundOnce();
+
+        Throwable thrown = catchThrowable(() -> service.refundIfEligible(userId, paymentId));
+
+        assertThat(thrown).isInstanceOf(ResponseStatusException.class);
+        assertThat(((ResponseStatusException) thrown).getStatusCode().value()).isEqualTo(500);
+        assertThat(((ResponseStatusException) thrown).getReason()).isEqualTo("환불 처리 중 오류가 발생했습니다.");
+        assertThat(thrown.getCause()).isNotNull();
+    }
+
+    @Test
     @DisplayName("게이트웨이 호출이 실패해 남은 선점은, 환불이 안 나갔음이 확인되면 배치가 풀어 재환불이 가능해진다")
     void staleClaimIsReleasedWhenGatewaySaysNotRefunded() {
         given(playerProgressReadService.sumWatchedSecondsSincePaidEpisodes(eq(userId), any()))

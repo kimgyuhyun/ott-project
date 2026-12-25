@@ -40,8 +40,10 @@
             e.created_at AS createdAt,
             e.updated_at AS updatedAt
         FROM episodes e
+        JOIN anime a ON a.id = e.anime_id AND a.is_active = TRUE
         WHERE e.anime_id = #{animeId}
           AND e.episode_number > #{episodeNumber}
+          AND e.is_active = TRUE
           AND e.is_released = TRUE
         ORDER BY e.episode_number ASC
         LIMIT 1

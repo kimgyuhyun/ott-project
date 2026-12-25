@@ -157,6 +157,7 @@ public class MembershipCommandService {
     /**
      * 구독 해지
      * - 유효한 ACTIVE는 말일 해지, PAST_DUE는 즉시 해지
+     * - 기간이 끝났어도 자동갱신이 켜진 ACTIVE 는 배치가 청구할 구독이므로 해지를 받는다. 갱신 유예가 지났어도 같다.
      */
     public void cancel(Long userId, com.ottproject.ottbackend.dto.MembershipCancelMembershipRequestDto req) {
         String idempotencyKey = (req != null && req.idempotencyKey != null && !req.idempotencyKey.isBlank())
@@ -198,7 +199,8 @@ public class MembershipCommandService {
             } else if (subscription.getStatus() == MembershipSubscriptionStatus.ACTIVE
                     && !subscription.getStartAt().isAfter(now)
                     && (subscription.getEndAt() == null
-                            || !subscription.getEndAt().isBefore(now))) {
+                            || !subscription.getEndAt().isBefore(now)
+                            || subscription.isAutoRenew())) {
                 subscription.scheduleCancellationAtPeriodEnd();
                 if (latestActive == null || subscription.getStartAt().isAfter(latestActive.getStartAt())) {
                     latestActive = subscription;

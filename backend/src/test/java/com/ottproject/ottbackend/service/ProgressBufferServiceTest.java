@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 
 import com.ottproject.ottbackend.dto.EpisodeProgressFlushDto;
 import com.ottproject.ottbackend.mybatis.PlayerProgressQueryMapper;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -185,5 +186,32 @@ class ProgressBufferServiceTest {
                 .upsertProgressBatch(argThat(
                         rows -> rows.size() == 1 && rows.get(0).getUserId().equals(1L)));
         verify(redisTemplate).delete(FLUSHING_KEY);
+    }
+
+    @Test
+    @DisplayName("지정한 회차만 바로 반영하고 버퍼는 비우지 않는다")
+    void persistWritesBufferedValueOfGivenEpisodes() {
+        given(hashOps.multiGet(FLUSHING_KEY, List.of("1:10", "1:11"))).willReturn(Arrays.asList(null, null));
+        given(hashOps.multiGet(BUFFER_KEY, List.of("1:10", "1:11")))
+                .willReturn(Arrays.asList("500:1400:1700000000000", null));
+
+        service.persist(1L, List.of(10L, 11L));
+
+        verify(progressQueryMapper)
+                .upsertProgressBatch(argThat(rows -> rows.size() == 1
+                        && rows.get(0).getEpisodeId().equals(10L)
+                        && rows.get(0).getPositionSec() == 500));
+        verify(redisTemplate, never()).delete(BUFFER_KEY);
+    }
+
+    @Test
+    @DisplayName("버퍼에 없으면 DB 를 부르지 않는다")
+    void persistSkipsWhenNothingIsBuffered() {
+        given(hashOps.multiGet(FLUSHING_KEY, List.of("1:10"))).willReturn(Arrays.asList((Object) null));
+        given(hashOps.multiGet(BUFFER_KEY, List.of("1:10"))).willReturn(Arrays.asList((Object) null));
+
+        service.persist(1L, List.of(10L));
+
+        verify(progressQueryMapper, never()).upsertProgressBatch(anyList());
     }
 }

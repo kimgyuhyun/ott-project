@@ -128,6 +128,11 @@ public class RatingService {
      * ratings 테이블 기준으로 Anime.rating / Anime.ratingCount를 동기화한다.
      */
     private void updateAnimeAggregates(Long aniId) {
+        // 수정·삭제는 커밋 때 나가므로, MyBatis 로 집계하기 전에 내보내야 방금 바꾼 별점이 들어간다.
+        ratingRepository.flush();
+        // 같은 작품의 집계를 한 번에 하나씩 하게 한다. 잠근 다음 문장에서 읽어야 먼저 커밋한 다른 사용자의 별점이 보인다.
+        // 별점 쓰기보다 뒤에 잠근다. 먼저 잠그면 별점을 쓰는 동안 관리자 수정이 기다린다.
+        animeRepository.lockForRatingAggregates(aniId);
         try {
             Double avg = getAverage(aniId);
             Long cnt = ratingQueryMapper.countRatingsByAnimeId(aniId);

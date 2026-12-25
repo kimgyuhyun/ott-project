@@ -33,7 +33,10 @@ interface AnimeDetailModalProps {
   anime: AnimeListItem; // 목록에서 열 때 넘어오는 애니 목록 아이템(aniId 기준)
   isOpen: boolean; // isOpen은 boolean 타입의 값을 받음 / 모달이 열려있는지 여부를 나타냄
   onClose: () => void; // 매개변수 없이 호출하고, 아무것도 반환하지 않는 함수
+  initialTab?: DetailTab; // 처음 보여줄 탭. 없으면 에피소드
 }
+
+type DetailTab = "episodes" | "reviews" | "shop" | "similar";
 
 /**
  * 애니메이션 상세 정보 모달
@@ -44,6 +47,7 @@ export default function AnimeDetailModal({
   anime,
   isOpen,
   onClose,
+  initialTab,
 }: AnimeDetailModalProps) {
   const [current, setCurrent] = useState<AnimeListItem>(anime);
   return (
@@ -53,6 +57,7 @@ export default function AnimeDetailModal({
       isOpen={isOpen}
       onClose={onClose}
       onSelectAnime={setCurrent}
+      initialTab={current === anime ? initialTab : undefined}
     />
   );
 }
@@ -65,6 +70,7 @@ function AnimeDetailModalBody({
   isOpen,
   onClose,
   onSelectAnime,
+  initialTab = "episodes",
 }: AnimeDetailModalProps & {
   onSelectAnime: (anime: AnimeListItem) => void;
 }) {
@@ -88,9 +94,9 @@ function AnimeDetailModalBody({
   } | null; // | null의 의미는 유니온 타입. WatchHistory는 객체이거나 null일 수 있다는것
   // 시청기록이 있으면 객체, 없으면 null
   const router = useRouter(); // useRouter() 함수를 호출해 반환된 router 객체를 재할당 불가 변수 roter에 저장함
-  const [activeTab, setActiveTab] = useState<
-    "episodes" | "reviews" | "shop" | "similar"
-  >("episodes");
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
+  // 리뷰는 탭을 처음 열 때 읽고, 그 뒤로는 다른 탭에 가도 유지한다
+  const [reviewsOpened, setReviewsOpened] = useState(initialTab === "reviews");
   // useState는 React Hooks중 하나이고 [값, 함수]를 반환해주고 이때 반환해주는 함수는 상태 변경 함수임
   // useState<'episodes' | 'reviews' | 'shop' | 'similar'>('episodes')의 뜻은
   // usetState 리턴 값의 타입은 episodes, reviews, shop, similar 중 하나만 가능하고 기본값은 'episodes'로 설정한다는뜻
@@ -240,6 +246,7 @@ function AnimeDetailModalBody({
 
       // 시청 기록 상태 초기화
       setWatchHistory(null); // 시청기록을 null로 초기화
+      setEpisodeProgress({}); // 회차 목록의 진행률 막대도 지운다
       setShowDeleteConfirm(false); // 삭제 확인 모달 닫기
       setIsDropdownOpen(false); // 드롭다운 메뉴 닫기
       // 별도 컴포넌트로 따로 따로 관리하고있으면 자식 컴포넌트에서 API 호출해서 DB 값변경시 콜백함수로 부모에게 알려줘서 상태를 업데이트해야하지만
@@ -345,7 +352,11 @@ function AnimeDetailModalBody({
       // Promise는 비동기 작업의 결과를 나타내는 객체. 즉시 값을 반환하지 않고, 나중에 완료되면 값을 제공. async 함수는 항상 Promise를 반환
       // apiCall() 내부에서 response.json()이 any를 반환하므로 T는 명시적으로 지정히지않으면 Unknown이 됨
       // 사용하는 곳에서 타입 단언(as)를 사용해야함
-      .then((d) => setDetail((prev) => ({ ...prev, ...d })))
+      .then((d) => {
+        setDetail((prev) => ({ ...prev, ...d }));
+        // 목록이 평점 없이 연 경우에만 채운다
+        setCurrentRating((prev) => prev ?? (d.rating || null));
+      })
       // then(() => ...) 는 Promise가 성공하면 d에 API 응답 데이터가 들어옴
       // setDetail(..) 호출 - SetDetail의 인자는 함수임
       // setDetail이 내부적으로 이전 상태 prev를 인자로 함수를 호출함
@@ -384,12 +395,14 @@ function AnimeDetailModalBody({
   // 나중에 Redis 캐싱 전략 추가할것
 
   // 비슷한 작품 로드
+  // 목록에서 열면 장르가 상세 응답과 함께 늦게 온다
+  const genreKey = detail?.genres?.map((g) => g.id).join(",");
   useEffect(() => {
     if (activeTab === "similar" && similarAnimes.length === 0) {
       // 만약 activeTab이 similar고 similarAnimes.length가 0이면 즉, similarAnimes가 아직 비어있으면
       loadSimilarAnimes(); // 작품 로딩
     }
-  }, [activeTab]); // activateTab이 변경될 때마다 이 useEffect가 다시 실행되고, 조건을 만족하면 loadSimilarAnimes 함수를 호출함
+  }, [activeTab, genreKey]); // activateTab이나 장르가 변경될 때마다 이 useEffect가 다시 실행되고, 조건을 만족하면 loadSimilarAnimes 함수를 호출함
   // 함수가 실행문보다 아래에있는데 호출되는 이유는 리엑트의 실행 순서(컴포넌트 전체 실행 -> 그 안에서 함수들 정의 -> 렌더 끝
   // 이후에 useEffect 콜백 실행)때문이다.
 
@@ -440,12 +453,10 @@ function AnimeDetailModalBody({
         return; // 함수 실행을 여기서 바로 종료료
       }
       // gerneIds 배열에 하나 이상에 값이 있으면 실행
-      const response = await listAnime({
-        genreIds,
-        sort: "rating",
-        page: 0,
-        size: 30,
-      });
+      // 장르 조건은 고른 장르를 모두 가진 작품만 찾는다. 2개로 찾고, 모자라면 1개로 채운다.
+      const findByGenres = (ids: number[]) =>
+        listAnime({ genreIds: ids, sort: "rating", page: 0, size: 30 });
+      const response = await findByGenres(genreIds.slice(0, 2));
       // listAnime는 Promise를 반환하는 비동기 함수고 Promise가 완료될 때까지 기다렸다가 결과값이 오면 response에 할당함
       // listAnime에 파라미터로 아까 만든 깨끗한 number[] (장르 ID)들을 넘기고
       // 정령른 평점 기준으로 page는 0번 size는 한 번에 30개 가져와라고 기본값 세팅해서 태워보냄
@@ -465,6 +476,10 @@ function AnimeDetailModalBody({
       // 백앤드가 그냥 [...] 배열만 보내는 경우(옜날 코드거나, 다른 API일 수도 있음)
 
       const baseId = Number(detail?.aniId);
+      const others = rawItems.filter((a) => Number(a?.aniId) !== baseId);
+      if (genreIds.length > 1 && others.length < 6) {
+        rawItems.push(...(await findByGenres(genreIds.slice(0, 1))).items);
+      }
       // 여기서 쓰인 ??는 Nulish Coalescing이고 왼쪽이 null 또는 undefind일 떄만 오른쪽 사용함 flasy 전체가 아니라 null/undefined만 체크
       // ?.로 옵셔널 체인을 걸었으니 null/undefiend면 undefined를 반환함 detail이 null/undefeind이면
       // 양쪽 조건 둘다 false가 뜨고 ?. 옵셔널 체인이 undefined를 반환한 상태일태니 baseId에는 NAN이 들어감 (NUmber(undefined)) 결과
@@ -1318,7 +1333,10 @@ function AnimeDetailModalBody({
             {tabs.map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === "reviews") setReviewsOpened(true);
+                }}
                 className={`${styles.tabButton} ${activeTab === tab.id ? styles.active : ""}`}
               >
                 <span className={styles.tabLabel}>{tab.label}</span>
@@ -1411,12 +1429,12 @@ function AnimeDetailModalBody({
             </div>
           )}
 
-          {/* 리뷰 탭: ReviewList 항상 마운트되도록 렌더링, 탭 아닐 때는 hidden 처리 */}
+          {/* 리뷰 탭: 한 번 연 뒤에는 ReviewList 를 유지하고, 탭 아닐 때는 hidden 처리 */}
           <div
             className={styles.reviewsSection}
             style={{ display: activeTab === "reviews" ? "block" : "none" }}
           >
-            {detail?.aniId ? (
+            {!reviewsOpened ? null : detail?.aniId ? (
               <ReviewList
                 key={detail?.aniId}
                 animeId={detail?.aniId as number}

@@ -9,7 +9,8 @@ import {
   getCommentReplies,
   createReply,
 } from "@/lib/api/comments";
-import { getCurrentUser } from "@/lib/api/auth";
+import { useAuth } from "@/lib/AuthContext";
+import { fetchMoreItems, mergeFirstPage } from "@/lib/pagedList";
 import DropdownMenu from "@/components/ui/DropdownMenu";
 import styles from "./CommentList.module.css";
 // 리뷰 댓글 캐노니컬 타입(ReviewCommentsResponseDto 대응)을 로컬 별칭 Comment 로 사용
@@ -31,13 +32,21 @@ export default function CommentList({
 }: CommentListProps) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { user } = useAuth();
+  const currentUser: CurrentUser | null = user
+    ? { id: Number(user.id), username: user.username }
+    : null;
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [showReplyForm, setShowReplyForm] = useState<number | null>(null);
   const [editingComment, setEditingComment] = useState<Comment | null>(null);
   const [editingReply, setEditingReply] = useState<Comment | null>(null);
   const [newComment, setNewComment] = useState({ content: "" });
   const scrollYRef = useRef<number>(0);
+  const listVersionRef = useRef(0); // 목록을 새로 읽기 전에 보낸 요청의 응답을 버린다
 
   const formatRelativeTime = (iso?: string, updatedIso?: string) => {
     if (!iso) return "";
@@ -77,15 +86,9 @@ export default function CommentList({
   };
 
   useEffect(() => {
-    loadComments();
-    loadCurrentUser();
-  }, [reviewId]);
-
-  useEffect(() => {
-    if (refreshTrigger && refreshTrigger > 0) {
-      loadComments(false);
-    }
-  }, [refreshTrigger]);
+    if (comments.length === 0) loadComments();
+    else refreshFirstPage();
+  }, [reviewId, refreshTrigger]);
 
   useEffect(() => {
     restoreScroll();
@@ -106,31 +109,58 @@ export default function CommentList({
     }
   };
 
-  const loadCurrentUser = async () => {
+  const loadComments = async () => {
+    const version = ++listVersionRef.current;
     try {
-      const user = await getCurrentUser();
-      setCurrentUser(user);
+      setIsLoading(true);
+      setLoadFailed(false);
+      saveScroll();
+      const data = await getReviewComments(reviewId);
+      if (version !== listVersionRef.current) return;
+      console.log("📡 댓글 API 응답:", data);
+      setComments(data.items);
+      setHasMore(data.items.length < data.total);
     } catch (error) {
-      console.log("사용자 정보 로드 실패:", error);
+      if (version !== listVersionRef.current) return;
+      console.error("댓글 로드 실패:", error);
+      setLoadFailed(true);
+    } finally {
+      if (version === listVersionRef.current) setIsLoading(false);
+      setTimeout(() => restoreScroll(), 0);
     }
   };
 
-  const loadComments = async (showLoading = true) => {
+  // 첫 쪽만 다시 읽는다. 펼쳐 둔 댓글은 그대로 둔다.
+  const refreshFirstPage = async () => {
+    const version = listVersionRef.current;
     try {
-      if (showLoading) {
-        setIsLoading(true);
-        saveScroll();
-      }
       const data = await getReviewComments(reviewId);
-      console.log("📡 댓글 API 응답:", data);
-      setComments(data.items);
+      if (version !== listVersionRef.current) return;
+      setComments((prev) => mergeFirstPage(data.items, prev));
+      setHasMore(
+        (prev) =>
+          prev || mergeFirstPage(data.items, comments).length < data.total,
+      );
     } catch (error) {
-      console.error("댓글 로드 실패:", error);
+      console.error("댓글 새로고침 실패:", error);
+    }
+  };
+
+  const loadMoreComments = async () => {
+    const version = listVersionRef.current;
+    setIsLoadingMore(true);
+    try {
+      const more = await fetchMoreItems(comments, (page) =>
+        getReviewComments(reviewId, page),
+      );
+      if (version !== listVersionRef.current) return;
+      setComments((prev) => [...prev, ...more.items]);
+      setHasMore(more.hasMore);
+    } catch (error) {
+      console.error("댓글 더 보기 실패:", error);
+      alert("댓글을 불러오는 데에 실패했습니다. 다시 시도해주세요.");
     } finally {
-      if (showLoading) {
-        setIsLoading(false);
-        setTimeout(() => restoreScroll(), 0);
-      }
+      setIsLoadingMore(false);
     }
   };
 
@@ -143,7 +173,7 @@ export default function CommentList({
       setNewComment({ content: "" });
       setShowCreateForm(false);
       // 대댓글처럼 부분적 새로고침 사용 (로딩 상태 표시하지 않음)
-      await loadComments(false);
+      await refreshFirstPage();
       // 부모 컴포넌트에 댓글 작성 완료 알림
       onCommentCreated?.();
       setTimeout(() => restoreScroll(), 0);
@@ -156,23 +186,23 @@ export default function CommentList({
   const handleUpdateComment = async () => {
     if (!editingComment || !editingComment.content.trim()) return;
 
-    const prev = comments;
     const targetId = editingComment.id;
     const newContent = editingComment.content;
 
-    setComments((prevComments) =>
-      prevComments.map((c) =>
-        c.id === targetId ? { ...c, content: newContent } : c,
-      ),
-    );
-    setEditingComment(null);
-
+    setIsSubmitting(true);
     try {
       await updateComment(reviewId, targetId, { content: newContent });
+      setComments((prevComments) =>
+        prevComments.map((c) =>
+          c.id === targetId ? { ...c, content: newContent } : c,
+        ),
+      );
+      setEditingComment(null);
     } catch (error) {
       console.error("댓글 수정 실패:", error);
-      setComments(prev);
-      loadComments();
+      alert("댓글 수정에 실패했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -191,7 +221,7 @@ export default function CommentList({
     } catch (error) {
       console.error("댓글 삭제 실패:", error);
       setComments(prev);
-      loadComments();
+      refreshFirstPage();
       setTimeout(() => restoreScroll(), 0);
     }
   };
@@ -329,6 +359,7 @@ export default function CommentList({
                   }
                   className={styles.editTextarea}
                   rows={2}
+                  maxLength={500}
                 />
                 <div className={styles.editButtons}>
                   <button
@@ -339,6 +370,7 @@ export default function CommentList({
                   </button>
                   <button
                     onClick={handleUpdateComment}
+                    disabled={isSubmitting}
                     className={styles.editSaveButton}
                   >
                     수정
@@ -466,6 +498,7 @@ export default function CommentList({
                       placeholder="답글을 작성해주세요..."
                       className={styles.replyTextarea}
                       rows={3}
+                      maxLength={500}
                     />
                     <div className={styles.replyFormButtons}>
                       <button
@@ -480,6 +513,7 @@ export default function CommentList({
                       <button
                         onClick={async () => {
                           if (!newComment.content.trim()) return;
+                          setIsSubmitting(true);
                           try {
                             saveScroll();
                             await createReply(
@@ -498,10 +532,15 @@ export default function CommentList({
                             setTimeout(() => restoreScroll(), 0);
                           } catch (error) {
                             console.error("답글 작성 실패:", error);
+                            alert(
+                              "답글 작성에 실패했습니다. 다시 시도해주세요.",
+                            );
                             setTimeout(() => restoreScroll(), 0);
+                          } finally {
+                            setIsSubmitting(false);
                           }
                         }}
-                        disabled={!newComment.content.trim()}
+                        disabled={isSubmitting || !newComment.content.trim()}
                         className={styles.saveButton}
                       >
                         작성
@@ -552,6 +591,7 @@ export default function CommentList({
                               }
                               className={styles.replyEditTextarea}
                               rows={2}
+                              maxLength={500}
                             />
                             <div className={styles.replyEditButtons}>
                               <button
@@ -567,6 +607,7 @@ export default function CommentList({
                                     !editingReply.content.trim()
                                   )
                                     return;
+                                  setIsSubmitting(true);
                                   try {
                                     await updateComment(reviewId, reply.id, {
                                       content: editingReply.content,
@@ -576,8 +617,14 @@ export default function CommentList({
                                     setEditingReply(null);
                                   } catch (e) {
                                     console.log("대댓글 수정 실패:", e);
+                                    alert(
+                                      "답글 수정에 실패했습니다. 다시 시도해주세요.",
+                                    );
+                                  } finally {
+                                    setIsSubmitting(false);
                                   }
                                 }}
+                                disabled={isSubmitting}
                                 className={styles.replyEditSaveButton}
                               >
                                 수정
@@ -706,6 +753,22 @@ export default function CommentList({
           </div>
         ))}
       </div>
+
+      {hasMore && (
+        <button
+          onClick={loadMoreComments}
+          disabled={isLoadingMore}
+          className={styles.replyButton}
+        >
+          댓글 더 보기
+        </button>
+      )}
+
+      {comments.length === 0 && !hasMore && (
+        <div className={styles.emptyState}>
+          {loadFailed ? "댓글을 불러오지 못했습니다." : "아직 댓글이 없습니다."}
+        </div>
+      )}
     </div>
   );
 }

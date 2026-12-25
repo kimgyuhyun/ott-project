@@ -1,9 +1,16 @@
 package com.ottproject.ottbackend.config;
 
+import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.converter.FormHttpMessageConverter;
+import org.springframework.security.oauth2.client.endpoint.DefaultAuthorizationCodeTokenResponseClient;
+import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
+import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
+import org.springframework.security.oauth2.client.http.OAuth2ErrorResponseErrorHandler;
+import org.springframework.security.oauth2.core.http.converter.OAuth2AccessTokenResponseHttpMessageConverter;
 import org.springframework.web.client.RestTemplate;
 
 /**
@@ -17,6 +24,8 @@ import org.springframework.web.client.RestTemplate;
  * - restTemplate: 애니 수집(TMDB/Jikan). 운영자가 직접 누르는 관리자 엔드포인트라 오래 걸려도 된다.
  * - turnstileRestTemplate: 로그인/인증코드 발송 경로의 사람 확인.
  * - paymentRestTemplate: 아임포트 결제 API 전체.
+ * - socialLoginRestTemplate: 소셜 로그인의 회원 정보 조회.
+ * - socialLoginTokenClient: 소셜 로그인의 토큰 교환. 스프링 시큐리티가 이 타입의 빈을 찾아 쓴다.
  */
 @Configuration
 public class RestTemplateConfig {
@@ -68,5 +77,45 @@ public class RestTemplateConfig {
         factory.setReadTimeout(10000); // 실측 최대 133ms 대비 약 75배 여유
 
         return new RestTemplate(factory);
+    }
+
+    /**
+     * 소셜 로그인용 — 요청 경로
+     *
+     * 스프링 시큐리티의 기본 RestTemplate 에는 응답 제한 시간이 없어, 제공자가 답하지 않으면 톰캣 스레드가
+     * 계속 묶인다. 시간을 넘기면 로그인 실패로 끝나고 사용자가 다시 시도하면 된다.
+     * 오류 응답 처리기는 스프링 시큐리티 기본값과 같다. 제공자의 오류를 소셜 로그인 실패로 바꾼다.
+     */
+    @Bean
+    public RestTemplate socialLoginRestTemplate() {
+        RestTemplate restTemplate = new RestTemplate(socialLoginRequestFactory());
+        restTemplate.setErrorHandler(new OAuth2ErrorResponseErrorHandler());
+        return restTemplate;
+    }
+
+    /**
+     * 소셜 로그인의 토큰 교환용
+     *
+     * 스프링 시큐리티 6.5 가 빈이 없을 때 쓰는 구현에 응답 제한 시간만 더한다. 변환기와 오류 처리기도 그 구현의
+     * 기본값이다. 대체 구현(RestClient 기반)은 응답 해석이 달라질 수 있어 스프링 시큐리티 7 로 올릴 때 바꾼다.
+     */
+    @Bean
+    @SuppressWarnings("removal")
+    public OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> socialLoginTokenClient() {
+        RestTemplate restTemplate = new RestTemplate(
+                List.of(new FormHttpMessageConverter(), new OAuth2AccessTokenResponseHttpMessageConverter()));
+        restTemplate.setRequestFactory(socialLoginRequestFactory());
+        restTemplate.setErrorHandler(new OAuth2ErrorResponseErrorHandler());
+
+        DefaultAuthorizationCodeTokenResponseClient client = new DefaultAuthorizationCodeTokenResponseClient();
+        client.setRestOperations(restTemplate);
+        return client;
+    }
+
+    private static SimpleClientHttpRequestFactory socialLoginRequestFactory() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(2000);
+        factory.setReadTimeout(5000);
+        return factory;
     }
 }

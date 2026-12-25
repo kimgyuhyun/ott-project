@@ -68,6 +68,10 @@
   color: #ababab;
   font-size: 0.875rem;
 }
+.refunded {
+  color: #10b981;
+  font-size: 0.875rem;
+}
 .price {
   font-weight: 700;
 }

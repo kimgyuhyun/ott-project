@@ -85,18 +85,16 @@ export default function Header() {
     setIsProfileOpen(false);
   };
 
-  // 멤버십 링크 결정 (멤버십 구독 중이거나 사용 가능 기간 내의 멤버는 모두 guide로)
+  // 멤버십 링크 결정. 끝나는 날이 아니라 상태로 가른다: 갱신 청구를 기다리는 동안에는 endAt 이 지나도 ACTIVE 다.
   const getMembershipLink = () => {
-    if (userMembership) {
-      // 멤버십이 있고, 현재 시간이 endAt 이전이면 사용 가능 기간 내
-      const now = new Date();
-      const endDate = new Date(userMembership.endAt);
-
-      if (now < endDate) {
-        return "/membership/guide"; // 멤버십 구독 중이거나 사용 가능 기간 내
-      }
+    switch (userMembership?.status) {
+      case "ACTIVE":
+        return "/membership/guide";
+      case "PAST_DUE":
+        return "/membership/manage"; // 연체 안내와 다시 결제하기
+      default:
+        return "/membership";
     }
-    return "/membership"; // 멤버십 없음 또는 만료된 멤버십
   };
 
   return (

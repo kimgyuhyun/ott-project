@@ -3,6 +3,7 @@ package com.ottproject.ottbackend.entity;
 import com.ottproject.ottbackend.enums.MembershipSubscriptionStatus;
 import com.ottproject.ottbackend.enums.PlanChangeType;
 import jakarta.persistence.*;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import lombok.*;
 
@@ -30,6 +31,12 @@ import lombok.*;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class MembershipSubscription { // 멤버쉽 구독
+    /**
+     * 갱신 청구를 기다리는 유예 시간. 청구는 종료 시각이 지난 뒤 배치가 하므로, 그때까지와 결제사 장애로 청구가 늦어지는
+     * 동안 이용을 끊지 않는다. ACTIVE + 자동갱신 + 해지 예약 없음인 구독에만 준다(카드가 거절되면 PAST_DUE 가 되어 끝난다).
+     */
+    public static final Duration RENEWAL_GRACE = Duration.ofHours(24);
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id; // PK
@@ -170,6 +177,21 @@ public class MembershipSubscription { // 멤버쉽 구독
     }
 
     /**
+     * 청구 주기를 가리키는 값. endAt 은 청구가 성공할 때만 움직인다. nextBillingAt 은 실패할 때마다 밀리므로
+     * endAt 이 없는 무기한 구독에서만 대신 쓴다. 둘 다 없으면 null 이고, 주기를 구분할 수 없어 청구하지 않는다.
+     */
+    public LocalDateTime billingCycleAnchor() {
+        return endAt != null ? endAt : nextBillingAt;
+    }
+
+    /** 앞으로 자동 청구될 구독인가. 연체돼 재시도를 기다리는 구독도 포함한다. */
+    public boolean isAutoBillable() {
+        return (status == MembershipSubscriptionStatus.ACTIVE || status == MembershipSubscriptionStatus.PAST_DUE)
+                && autoRenew
+                && !cancelAtPeriodEnd;
+    }
+
+    /**
      * 청구 성공 반영 — 기간 연장과 던닝 상태 초기화를 한 번에 한다.
      * - endAt/nextBillingAt/status/retryCount/lastRetryAt/lastError* 는 전부 이 전이에 묶여 있다.
      *   특히 status 를 ACTIVE 로 되돌리면서 retryCount 를 리셋하지 않으면, 다음 실패 때
@@ -253,18 +275,6 @@ public class MembershipSubscription { // 멤버쉽 구독
     // 웹훅과 환불과 관리자 보정이 "이미 확정된 결과"를 뒤늦게 기록하는 자리다.
     // Payment 의 apply* 와 같은 이유로 사전 상태를 요구하지 않는다 — 늦게 도착하거나 순서가 뒤바뀐
     // 이벤트에 예외를 던지면 PG 가 200 을 못 받아 재전송만 반복한다.
-
-    /**
-     * 결제 실패 반영 — 연체 전환과 실패 시각을 함께 기록한다.
-     * - 재시도 카운트는 올리지 않는다. 던닝 진행은 배치가 판단한다(웹훅은 경고 표시만).
-     */
-    public void applyPaymentFailure(LocalDateTime failedAt) {
-        if (failedAt == null) {
-            throw new IllegalArgumentException("실패 시각은 필수입니다.");
-        }
-        this.status = MembershipSubscriptionStatus.PAST_DUE;
-        this.lastRetryAt = failedAt;
-    }
 
     /**
      * 즉시 해지 반영 — 환불 웹훅/환불 처리/관리자 보정이 쓰는 경로.

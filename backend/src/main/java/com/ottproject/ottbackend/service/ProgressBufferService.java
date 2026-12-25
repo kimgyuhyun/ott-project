@@ -42,6 +42,7 @@ import org.springframework.stereotype.Service;
  *
  * 메서드 개요
  * - write/read/readAll/evict: 버퍼 입출력
+ * - persist: 한 사용자의 지정한 회차만 flush 를 기다리지 않고 DB 에 반영
  * - flush: 버퍼를 비우며 DB 배치 upsert
  */
 @Slf4j
@@ -108,6 +109,17 @@ public class ProgressBufferService {
     }
 
     /**
+     * 한 사용자의 지정한 회차 진행률을 바로 DB 에 반영한다.
+     * - 버퍼는 비우지 않는다. 다음 flush 가 같은 값을 다시 반영해도 기록시각이 같아 결과가 달라지지 않는다.
+     */
+    public void persist(Long userId, Collection<Long> episodeIds) {
+        List<EpisodeProgressFlushDto> rows = readAll(userId, episodeIds).entrySet().stream()
+                .map(e -> toRow(userId, e.getKey(), e.getValue()))
+                .toList();
+        if (!rows.isEmpty()) progressQueryMapper.upsertProgressBatch(rows);
+    }
+
+    /**
      * 버퍼 → DB 배치 반영
      * - 기본 10 초 주기(ott.progress.flush-interval-ms 로 조정)
      * - 인스턴스가 여러 개면 같은 스냅샷을 동시에 반영하려 하므로 ShedLock 으로 한 번만 돌게 한다.
@@ -121,14 +133,10 @@ public class ProgressBufferService {
         List<EpisodeProgressFlushDto> rows = new ArrayList<>(snapshot.size());
         for (Map.Entry<Object, Object> e : snapshot.entrySet()) {
             String[] key = e.getKey().toString().split(":");
-            EpisodeProgressResponseDto value = parse(e.getValue().toString());
-            rows.add(EpisodeProgressFlushDto.builder()
-                    .userId(Long.valueOf(key[0]))
-                    .episodeId(Long.valueOf(key[1]))
-                    .positionSec(value.getPositionSec())
-                    .durationSec(value.getDurationSec())
-                    .updatedAt(value.getUpdatedAt())
-                    .build());
+            rows.add(toRow(
+                    Long.valueOf(key[0]),
+                    Long.valueOf(key[1]),
+                    parse(e.getValue().toString())));
         }
 
         try {
@@ -185,6 +193,16 @@ public class ProgressBufferService {
             Object v = values.get(i);
             if (v != null) target.put(ids.get(i), parse(v.toString()));
         }
+    }
+
+    private EpisodeProgressFlushDto toRow(Long userId, Long episodeId, EpisodeProgressResponseDto value) {
+        return EpisodeProgressFlushDto.builder()
+                .userId(userId)
+                .episodeId(episodeId)
+                .positionSec(value.getPositionSec())
+                .durationSec(value.getDurationSec())
+                .updatedAt(value.getUpdatedAt())
+                .build();
     }
 
     private String field(Long userId, Long episodeId) {

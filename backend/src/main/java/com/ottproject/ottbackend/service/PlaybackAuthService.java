@@ -58,6 +58,14 @@ public class PlaybackAuthService { // 재생 권한/URL 발급
                     episode != null ? episode.getIsReleased() : null);
             return false; // 비활성/미공개 차단
         }
+        boolean animeHidden = animeListRepository
+                .findByIdWithoutLock(episode.getAnimeId())
+                .map(anime -> Boolean.FALSE.equals(anime.getIsActive()))
+                .orElse(false);
+        if (animeHidden) {
+            log.warn("숨긴 작품의 에피소드 접근 차단 - episodeId: {}, animeId: {}", episodeId, episode.getAnimeId());
+            return false;
+        }
 
         Integer epNo = episode.getEpisodeNumber(); // 화수
         if (epNo != null && epNo <= 3) {

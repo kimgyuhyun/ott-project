@@ -19,11 +19,13 @@ import com.ottproject.ottbackend.service.OAuth2UserService;
 import com.ottproject.ottbackend.service.ReviewCommentsService;
 import com.ottproject.ottbackend.service.ReviewsService;
 import com.ottproject.ottbackend.util.SecurityUtil;
+import jakarta.servlet.http.HttpSession;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -166,14 +168,7 @@ class CommunityWriteAuthorizationTest {
     void publicWriteEndpointsAreExactlyTheKnownList() throws Exception {
         Set<String> open = new TreeSet<>();
         for (String endpoint : writeEndpoints()) {
-            String[] parts = endpoint.split(" ");
-            String path = parts[1].replaceAll("\\{[^}]+}", "1");
-            var response = mvc.perform(request(HttpMethod.valueOf(parts[0]), path))
-                    .andReturn()
-                    .getResponse();
-            boolean blockedBySecurity =
-                    response.getStatus() == 401 && response.getContentAsString().contains("Authentication required");
-            if (!blockedBySecurity) open.add(endpoint);
+            if (!blockedBySecurity(endpoint)) open.add(endpoint);
         }
 
         assertThat(open)
@@ -198,11 +193,39 @@ class CommunityWriteAuthorizationTest {
                         "PUT /api/oauth2/nickname");
     }
 
+    /** HttpSession 을 파라미터로 받으면 스프링이 세션을 새로 만든다. 비로그인도 들어오는 주소면 요청마다 빈 세션이 쌓인다. */
+    @Test
+    @DisplayName("HttpSession 을 파라미터로 받는 주소는 로그인해야 들어온다")
+    void endpointsTakingSessionRequireLogin() throws Exception {
+        Set<String> open = new TreeSet<>();
+        for (String endpoint : endpoints(Set.of(RequestMethod.values()), method -> List.of(method.getParameterTypes())
+                .contains(HttpSession.class))) {
+            if (!blockedBySecurity(endpoint)) open.add(endpoint);
+        }
+
+        // 로그아웃은 세션을 저장하기 전에 무효로 만들어 남기지 않는다
+        assertThat(open).containsExactly("POST /api/auth/logout");
+    }
+
+    private boolean blockedBySecurity(String endpoint) throws Exception {
+        String[] parts = endpoint.split(" ");
+        String path = parts[1].replaceAll("\\{[^}]+}", "1");
+        var response = mvc.perform(request(HttpMethod.valueOf(parts[0]), path))
+                .andReturn()
+                .getResponse();
+        return response.getStatus() == 401 && response.getContentAsString().contains("Authentication required");
+    }
+
     private static List<String> writeEndpoints() throws ClassNotFoundException {
+        return endpoints(
+                Set.of(RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE),
+                method -> true);
+    }
+
+    private static List<String> endpoints(Set<RequestMethod> httpMethods, Predicate<Method> filter)
+            throws ClassNotFoundException {
         var scanner = new ClassPathScanningCandidateComponentProvider(false);
         scanner.addIncludeFilter(new AnnotationTypeFilter(RestController.class));
-        Set<RequestMethod> writes =
-                Set.of(RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE);
         List<String> endpoints = new ArrayList<>();
         for (var bean : scanner.findCandidateComponents("com.ottproject.ottbackend")) {
             Class<?> type = Class.forName(bean.getBeanClassName());
@@ -210,10 +233,10 @@ class CommunityWriteAuthorizationTest {
             String[] basePaths = base == null || base.path().length == 0 ? new String[] {""} : base.path();
             for (Method method : type.getDeclaredMethods()) {
                 RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
-                if (mapping == null) continue;
+                if (mapping == null || !filter.test(method)) continue;
                 String[] paths = mapping.path().length == 0 ? new String[] {""} : mapping.path();
                 for (RequestMethod httpMethod : mapping.method()) {
-                    if (!writes.contains(httpMethod)) continue;
+                    if (!httpMethods.contains(httpMethod)) continue;
                     for (String b : basePaths) for (String p : paths) endpoints.add(httpMethod + " " + b + p);
                 }
             }

@@ -81,17 +81,23 @@ if (-not (Test-Path .env)) {
     throw '.env not found. Decrypt it from .env.enc (SOPS+age) before deploying.'
 }
 
-# --- 1. Non-backend services first (frontend/nginx/datastores) -----------------
+# --- 1. Non-backend services first (nginx/datastores/proxies/monitoring) --------
 # These are single-instance; recreating them is unrelated to backend rolling.
+# The frontend is NOT here: it is replaced in step 2, once both backends run the new release.
 #
-# --no-deps is REQUIRED here. nginx and frontend declare depends_on: app, so
+# --no-deps is REQUIRED here. nginx declares depends_on: app, so
 # without it compose pulls `app` into this step and recreates it while ott-app-2
 # may not exist yet - then step 2 recreates it a second time. That mistake cost
 # a real ~15s outage on the 2026-07-20 first deploy (364 failed requests).
 Write-Host '=== Updating non-backend services (incl. monitoring) ==='
 # The two egress proxies are in this step on purpose: they must be listening before the
 # backends come up, because the backends have no other way out.
-docker compose @ComposeFiles up -d --remove-orphans --no-deps postgres redis kafka rabbitmq frontend nginx loki prometheus grafana alloy ott-egress-proxy ott-smtp-proxy
+#
+# Exception: with no running frontend, start it here. nginx cannot resolve ott-frontend then,
+# so `nginx -t` in the first drain would fail and the deploy could never bring it back.
+$FrontendIfDown = @()
+if (-not (docker ps -q -f 'name=^ott-frontend$' -f 'status=running')) { $FrontendIfDown = @('frontend') }
+docker compose @ComposeFiles up -d --remove-orphans --no-deps @FrontendIfDown postgres redis kafka rabbitmq nginx loki prometheus grafana alloy ott-egress-proxy ott-smtp-proxy
 if ($LASTEXITCODE -ne 0) { throw 'docker compose up (non-backend) failed' }
 
 # --- 1b. Database migrations, before any backend is touched -------------------
@@ -108,7 +114,7 @@ Write-Host '=== Running database migrations (one-off migrate container) ==='
 docker compose @ComposeFiles --profile migrate run --rm migrate
 if ($LASTEXITCODE -ne 0) { throw "database migration failed (exit $LASTEXITCODE) - no backend was replaced, the previous release is still serving" }
 
-# --- 2. Backend instances, one at a time --------------------------------------
+# --- 2. Backend instances, one at a time, then the frontend -------------------
 # Each instance is drained from nginx before it is replaced. Draining the next instance
 # also puts the previous one back in the same reload, and the last one is restored after
 # the loop. Fewer reloads matter: each reload closes idle client keep-alive connections,
@@ -127,6 +133,15 @@ try {
 
         Wait-Healthy -Name $name
     }
+
+    # The frontend goes last: new pages call new APIs, so it must not be served while an old
+    # backend is, and a deploy that aborts above leaves the old pages in place.
+    # It must be right BEFORE the reload below: nginx resolves ott-frontend only when it reads
+    # its config, so replacing it after the last reload could leave / on a stale address (502).
+    Write-Host '=== Replacing frontend ==='
+    docker compose @ComposeFiles up -d --no-deps frontend
+    if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed for frontend - both backends already run the new release, check whether ott-frontend is running' }
+
     Write-Host '=== Restoring all backends to nginx ==='
     Set-UpstreamDrain -ConfPath $NginxConf -NginxContainer ott-nginx
 } catch {

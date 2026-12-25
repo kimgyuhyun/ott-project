@@ -9,6 +9,7 @@ import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -71,9 +72,9 @@ public class FavoriteAnimeController { // 보고싶다 전용 컨트롤러
     @GetMapping("/anime/{aniId}/detail") // 상세(보고싶다 여부 포함) 예시
     public ResponseEntity<AnimeDetailDto> detailWithFavorite( // 상세 + isFavorited
             @Parameter(description = "애니 ID") @PathVariable Long aniId, // 애니 ID
-            HttpSession session // 세션에서 사용자 확인(옵션)
+            HttpServletRequest request // 세션에서 사용자 확인(옵션). 비로그인이면 세션을 만들지 않는다
             ) {
-        Long userId = securityUtil.getCurrentUserIdOrNull(session); // 로그인 시 ID, 아니면 null
+        Long userId = securityUtil.getCurrentUserIdOrNull(request.getSession(false)); // 로그인 시 ID, 아니면 null
         AnimeDetailDto dto = animeQueryService.detail(aniId, userId); // MyBatis 확장 호출
         if (dto == null) return ResponseEntity.notFound().build(); // 404 처리
         return ResponseEntity.ok(dto); // 200 OK

@@ -37,6 +37,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  *
  * 쿼리가 지키려는 규칙
  * - 사용자 일치 AND 상태 일치 AND startAt <= now AND (endAt is null OR endAt >= now)
+ * - 자동갱신이 켜져 있고 해지 예약이 없으면 endAt 이 24시간 전까지 지난 것도 포함한다(갱신 청구를 기다리는 유예)
  *
  * 왜 실제 PostgreSQL 인가
  * - 직접 작성한 쿼리는 운영과 같은 DB 제품에서 확인해야 한다. NULL 정렬 순서와 limit 절 번역처럼
@@ -134,11 +135,40 @@ class MembershipSubscriptionRepositoryTest {
     }
 
     @Test
-    @DisplayName("종료일이 지난 구독은 제외된다")
+    @DisplayName("종료일이 지난 자동갱신 구독은 24시간까지 조회된다")
+    void findsRenewingSubscriptionWithinGrace() {
+        User user = persistUser("grace@example.com");
+        MembershipPlan plan = persistPlan("Grace");
+        MembershipSubscription subscription = persistSubscription(
+                user, plan, NOW.minusDays(40), NOW.minusHours(24), MembershipSubscriptionStatus.ACTIVE);
+
+        Optional<MembershipSubscription> found = subscriptionRepository.findActiveEffectiveByUser(
+                user.getId(), MembershipSubscriptionStatus.ACTIVE, NOW);
+
+        assertThat(found).contains(subscription);
+    }
+
+    @Test
+    @DisplayName("해지를 예약한 구독은 종료일이 지나면 바로 제외된다")
+    void excludesExpiredSubscriptionWithScheduledCancellation() {
+        User user = persistUser("expired-canceled@example.com");
+        MembershipPlan plan = persistPlan("Expired Canceled");
+        persistSubscription(user, plan, NOW.minusDays(40), NOW.minusSeconds(1), MembershipSubscriptionStatus.ACTIVE)
+                .scheduleCancellationAtPeriodEnd();
+
+        Optional<MembershipSubscription> found = subscriptionRepository.findActiveEffectiveByUser(
+                user.getId(), MembershipSubscriptionStatus.ACTIVE, NOW);
+
+        assertThat(found).isEmpty();
+    }
+
+    @Test
+    @DisplayName("종료일이 24시간 넘게 지난 구독은 제외된다")
     void excludesExpiredSubscription() {
         User user = persistUser("expired@example.com");
         MembershipPlan plan = persistPlan("Expired");
-        persistSubscription(user, plan, NOW.minusDays(40), NOW.minusDays(1), MembershipSubscriptionStatus.ACTIVE);
+        persistSubscription(
+                user, plan, NOW.minusDays(40), NOW.minusHours(24).minusSeconds(1), MembershipSubscriptionStatus.ACTIVE);
 
         Optional<MembershipSubscription> found = subscriptionRepository.findActiveEffectiveByUser(
                 user.getId(), MembershipSubscriptionStatus.ACTIVE, NOW);

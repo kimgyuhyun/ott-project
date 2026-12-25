@@ -182,10 +182,11 @@ public class SimpleJikanDataMapper {
     private String convertAgeRating(String rating) {
         if (rating == null || rating.isEmpty()) return "전체 이용가";
 
-        if (rating.contains("G") || rating.contains("PG")) {
-            return "전체 이용가";
-        } else if (rating.contains("PG-13")) {
+        // "PG-13" 에도 "G" 와 "PG" 가 들어 있어 먼저 본다
+        if (rating.contains("PG-13")) {
             return "12세이상";
+        } else if (rating.contains("G") || rating.contains("PG")) {
+            return "전체 이용가";
         } else if (rating.contains("R - 17+")) {
             return "15세이상";
         }

@@ -34,6 +34,8 @@ public class AnimeQueryService { // 애니 조회 관련 비즈니스 로직 제
             List<Long> genreIds,
             Double minRating,
             Integer year,
+            Integer yearFrom,
+            Integer yearTo, // 연도 범위(양 끝 포함)
             Integer quarter, // 상태/장르/최소평점/연도/분기 필터
             String type, // 출시 타입 필터
             Boolean isDub,
@@ -85,6 +87,8 @@ public class AnimeQueryService { // 애니 조회 관련 비즈니스 로직 제
                 distinctTagIds,
                 minRating,
                 year,
+                yearFrom,
+                yearTo,
                 quarter,
                 type,
                 isDub,
@@ -107,6 +111,8 @@ public class AnimeQueryService { // 애니 조회 관련 비즈니스 로직 제
                 distinctTagIds,
                 minRating,
                 year,
+                yearFrom,
+                yearTo,
                 quarter,
                 type,
                 isDub,

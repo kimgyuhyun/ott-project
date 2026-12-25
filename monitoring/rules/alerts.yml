@@ -48,16 +48,19 @@ groups:
       # --- DLQ ----------------------------------------------------------------
       # 무엇을 보는가: 크기가 아니라 "유입"이다.
       #   브로커측 큐 깊이를 주는 익스포터가 이 스택에 없다(Prometheus 는 백엔드
-      #   actuator 만 긁고, Kafka 는 JMX 익스포터가 없다). 대신 백엔드가 내보내는
-      #   프로듀서 클라이언트 지표에 topic 라벨이 있어서, DLT 토픽으로 발행된
-      #   레코드 수를 셀 수 있다. DLT 에는 소비자가 없으므로(KafkaConfig 참고)
+      #   actuator 만 긁고, Kafka 는 JMX 익스포터가 없다). 대신 백엔드가 DLT 로 넘길
+      #   때마다 직접 센다(KafkaConfig). DLT 에는 소비자가 없으므로
       #   한 번 들어간 메시지는 스스로 사라지지 않는다 → 유입 > 0 이면 적재 > 0 이다.
+      #
+      # 프로듀서 클라이언트 지표(kafka_producer_topic_record_send_total)를 쓰지 않는 이유:
+      #   그 토픽에 처음 보낼 때 1 부터 생겨서 increase() 가 첫 건을 증가로 세지 않는다.
+      #   앱 카운터는 기동 때 0 으로 등록되므로 첫 건부터 잡힌다.
       #
       # 24시간 창으로 릴레이 폴링 사이의 유입도 화면에서 확인할 수 있게 한다.
       #   한계: 배포로 컨테이너가 교체되면 옛 시계열이 끊겨 경보도 함께 사라진다.
       #   (그 시점 이후의 적재량은 화면에서 사라져도 DLT 에 그대로 남아 있다)
       - alert: KafkaDlqInflow
-        expr: 'sum by (topic) (increase(kafka_producer_topic_record_send_total{topic=~".+\\.DLT"}[24h])) > 0'
+        expr: 'sum by (topic) (increase(kafka_dlt_published_total[24h])) > 0'
         labels:
           severity: critical
         annotations:

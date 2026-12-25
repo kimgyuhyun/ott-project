@@ -411,23 +411,75 @@ test("heartbeat 503은 유지하고 일시정지 뒤 재개하면 409를 안내�
   await expect(video).toHaveCount(1);
 });
 
-test("최초 스트림 발급 503은 데모 영상으로 전환하지 않는다", async ({
+for (const status of [503, 500, 429]) {
+  test(`최초 스트림 발급 ${status}은 데모 영상으로 전환하지 않는다`, async ({
+    page,
+  }) => {
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/profile"))
+        return route.fulfill({ json: { id: 1, username: "viewer" } });
+      if (path.endsWith("/stream-url"))
+        return route.fulfill({
+          status,
+          json: { code: "REDIS_UNAVAILABLE" },
+        });
+      return route.fulfill({ json: { items: [] } });
+    });
+    await page.goto(player);
+    await expect(
+      page.getByText(/일시적으로 서비스를 이용할 수 없습니다/),
+    ).toBeVisible();
+    await expect(page.locator("video")).toHaveCount(0);
+  });
+}
+
+test("이어보기 위치를 못 읽으면 재생하지 않고 안내해 저장된 위치를 지킨다", async ({
   page,
 }) => {
-  await page.route("**/api/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/profile"))
-      return route.fulfill({ json: { id: 1, username: "viewer" } });
-    if (path.endsWith("/stream-url"))
-      return route.fulfill({
-        status: 503,
-        json: { code: "REDIS_UNAVAILABLE" },
-      });
-    return route.fulfill({ json: { items: [] } });
-  });
-  await page.goto(player);
+  await setup(page);
+  await page.route("**/episodes/5/progress", (route) =>
+    route.fulfill({ status: 500, json: { code: "INTERNAL_ERROR" } }),
+  );
+  await page.goto("/player?episodeId=5&animeId=1");
   await expect(
     page.getByText(/일시적으로 서비스를 이용할 수 없습니다/),
   ).toBeVisible();
   await expect(page.locator("video")).toHaveCount(0);
+});
+
+test("첫 재생목록을 받지 못하면 안내하고 다시 시도할 수 있다", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route("**/media/master.m3u8*", (route) =>
+    route.fulfill({ status: 500 }),
+  );
+  await page.goto("/player?episodeId=5&animeId=1");
+  await expect(page.getByText(/네트워크 연결을 확인/)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByRole("button", { name: "다시 시도" })).toBeVisible();
+});
+
+test("단축키는 지금 위치에서 10초를 옮기고 와이드 화면을 켜고 끈다", async ({
+  page,
+}) => {
+  const { video } = await setup(page);
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.pause();
+    v.currentTime = 100;
+  });
+  await expect(video).toHaveJSProperty("seeking", false);
+  await page.keyboard.press("ArrowRight");
+  await expect(video).toHaveJSProperty("currentTime", 110);
+  await page.keyboard.press("ArrowLeft");
+  await expect(video).toHaveJSProperty("currentTime", 100);
+
+  const container = video.locator("..");
+  const normal = await container.getAttribute("class");
+  await page.keyboard.press("w");
+  await expect(container).not.toHaveAttribute("class", normal!);
+  await page.keyboard.press("w");
+  await expect(container).toHaveAttribute("class", normal!);
 });

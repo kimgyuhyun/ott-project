@@ -162,14 +162,8 @@ function PlayerContent() {
           return;
         }
         const membership = await getUserMembership();
-        const status: string | undefined = membership?.status;
-        const endAt: string | undefined = membership?.endAt;
-        const now = new Date();
-        const endDate = endAt ? new Date(endAt) : null;
-        const active =
-          status === "ACTIVE" &&
-          (!!endDate ? endDate.getTime() > now.getTime() : true);
-        setHasMembership(!!active);
+        // 종료 시각은 보지 않는다. 갱신 청구를 기다리는 동안에는 종료 시각이 지나도 서버가 ACTIVE 로 준다.
+        setHasMembership(membership?.status === "ACTIVE");
       } catch {
         setHasMembership(false);
       }
@@ -508,23 +502,12 @@ function PlayerContent() {
         return;
       }
 
-      if (
-        error instanceof PlayerApiError &&
-        (error.status === 409 || error.status === 503)
-      ) {
-        setStreamUrl("");
-        setError(
-          error.status === 409
-            ? concurrentStreamMessage(error)
-            : "일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-        );
-        return;
-      }
-
-      // 기타 에러는 데모 영상으로 폴백. googleapis 샘플은 현재 403(사망)이므로
-      // DB가 표준으로 쓰는 살아있는 Blender 호스트로 맞춘다.
-      setStreamUrl(
-        "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4",
+      // 이어보기 위치를 못 읽은 때도 여기로 온다. 처음부터 재생하면 저장된 위치를 덮어쓴다.
+      setStreamUrl("");
+      setError(
+        error instanceof PlayerApiError && error.status === 409
+          ? concurrentStreamMessage(error)
+          : "일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
       );
     } finally {
       if (!signal.aborted) setIsLoading(false);
@@ -671,11 +654,12 @@ function PlayerContent() {
     [],
   );
 
+  // 단축키 리스너는 처음 그려질 때의 핸들러를 계속 쓰므로, 아래 핸들러들은 상태 대신 영상의 지금 값을 읽는다.
   // 10초 뒤로 감기
   const handleRewind10 = () => {
     const video = videoRef.current;
     if (video) {
-      const newTime = Math.max(0, currentTime - 10);
+      const newTime = Math.max(0, video.currentTime - 10);
       video.currentTime = newTime;
       setCurrentTime(newTime);
     }
@@ -684,8 +668,8 @@ function PlayerContent() {
   // 10초 앞으로 감기
   const handleForward10 = () => {
     const video = videoRef.current;
-    if (video) {
-      const newTime = Math.min(duration, currentTime + 10);
+    if (video && Number.isFinite(video.duration)) {
+      const newTime = Math.min(video.duration, video.currentTime + 10);
       video.currentTime = newTime;
       setCurrentTime(newTime);
     }
@@ -759,7 +743,7 @@ function PlayerContent() {
 
   // 와이드 모드 토글
   const handleWideMode = () => {
-    setIsWideMode(!isWideMode);
+    setIsWideMode((wide) => !wide);
   };
 
   const goToNextEpisode = () => {

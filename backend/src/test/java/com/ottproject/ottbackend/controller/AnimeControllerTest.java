@@ -1,6 +1,7 @@
 package com.ottproject.ottbackend.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
@@ -21,6 +22,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * AnimeController.detail 단위 테스트
@@ -28,7 +32,7 @@ import org.springframework.data.redis.core.ZSetOperations;
  * 여기서 고정하는 규칙(캐시 도입 후 상세 조회 계약)
  * - 공용부는 캐시(getDetailPublic)에서 가져오고, isFavorited 는 요청마다 따로 합성한다.
  * - 찜한 유저와 안 한 유저는 값이 다르고, 비로그인은 false 다(userId=null 을 그대로 넘긴다).
- * - 작품이 없으면(공용부 null) 찜 조회 없이 null 을 돌려준다.
+ * - 작품이 없거나 숨겨졌으면(공용부 null) 찜 조회 없이 404 를 돌려준다.
  */
 @ExtendWith(MockitoExtension.class)
 class AnimeControllerTest {
@@ -65,6 +69,12 @@ class AnimeControllerTest {
 
     private static final Long ANI_ID = 1L;
 
+    private MockHttpServletRequest request() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setSession(session);
+        return request;
+    }
+
     private AnimeDetailDto publicDto() {
         return AnimeDetailDto.builder().aniId(ANI_ID).title("제목").build();
     }
@@ -76,7 +86,7 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, 10L)).willReturn(true);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result).isNotNull();
         assertThat(result.getIsFavorited()).isTrue();
@@ -89,7 +99,7 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, 20L)).willReturn(false);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result.getIsFavorited()).isFalse();
     }
@@ -101,21 +111,21 @@ class AnimeControllerTest {
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(publicDto());
         given(favoriteAnimeService.isFavorited(ANI_ID, null)).willReturn(false); // 서비스가 null 을 값싼 false 로 처리
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
+        AnimeDetailDto result = controller.detail(ANI_ID, request());
 
         assertThat(result.getIsFavorited()).isFalse();
         verify(favoriteAnimeService).isFavorited(eq(ANI_ID), eq((Long) null));
     }
 
     @Test
-    @DisplayName("작품이 없으면 찜 조회 없이 null 을 돌려준다")
-    void missingAnimeReturnsNull() {
+    @DisplayName("작품이 없으면 찜 조회 없이 404 를 돌려준다")
+    void missingAnimeIsNotFound() {
         given(securityUtil.getCurrentUserIdOrNull(session)).willReturn(10L);
         given(animeCacheService.getDetailPublic(ANI_ID)).willReturn(null);
 
-        AnimeDetailDto result = controller.detail(ANI_ID, session);
-
-        assertThat(result).isNull();
+        assertThatThrownBy(() -> controller.detail(ANI_ID, request()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode())
+                        .isEqualTo(HttpStatus.NOT_FOUND));
         verify(favoriteAnimeService, never()).isFavorited(ANI_ID, 10L);
     }
 }

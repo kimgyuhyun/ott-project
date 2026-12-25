@@ -1,11 +1,14 @@
 package com.ottproject.ottbackend.config;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.ConsumerAwareRecordRecoverer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.util.backoff.FixedBackOff;
@@ -27,6 +30,7 @@ public class KafkaConfig {
 
     public static final String TOPIC_PAYMENT_SUCCEEDED = "payment.succeeded"; // 결제 성공 이벤트 토픽
     public static final String TOPIC_PAYMENT_SUCCEEDED_DLT = "payment.succeeded.DLT"; // 실패 이벤트 격리 토픽
+    static final String DLT_PUBLISHED_METRIC = "kafka.dlt.published"; // DLT 로 넘긴 건수. 경보 KafkaDlqInflow 가 본다
 
     @Bean
     public NewTopic paymentSucceededTopic() {
@@ -47,11 +51,26 @@ public class KafkaConfig {
     /**
      * 공통 에러 핸들러
      * - 컨슈머에서 예외 발생 시 1초 간격 3회 재시도 → 계속 실패하면 DLT 로 이관한다.
+     * - DLT 발행이 성공한 뒤에만 건수를 센다. 발행이 실패하면 recoverer 가 예외를 던지고 레코드가 다시 배달된다.
      */
     @Bean
-    public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<Object, Object> kafkaTemplate) {
+    public DefaultErrorHandler kafkaErrorHandler(
+            KafkaTemplate<Object, Object> kafkaTemplate, MeterRegistry meterRegistry) {
+        // 기동 시점에 0 으로 만들어 둔다. 첫 유입 때 시계열이 처음 생기면 경보의 increase() 가 그 건을 못 본다.
+        dltPublished(meterRegistry, TOPIC_PAYMENT_SUCCEEDED_DLT);
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 kafkaTemplate, (record, exception) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
-        return new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3L)); // 1초 * 3회 재시도 후 DLT
+        ConsumerAwareRecordRecoverer countingRecoverer = (record, consumer, exception) -> {
+            recoverer.accept(record, consumer, exception);
+            dltPublished(meterRegistry, record.topic() + ".DLT").increment();
+        };
+        return new DefaultErrorHandler(countingRecoverer, new FixedBackOff(1000L, 3L)); // 1초 * 3회 재시도 후 DLT
+    }
+
+    private static Counter dltPublished(MeterRegistry meterRegistry, String topic) {
+        return Counter.builder(DLT_PUBLISHED_METRIC)
+                .tag("topic", topic)
+                .description("재시도를 소진해 DLT 로 넘긴 이벤트 건수")
+                .register(meterRegistry);
     }
 }

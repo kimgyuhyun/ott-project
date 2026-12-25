@@ -20,11 +20,15 @@
                AND r.status = 'ACTIVE'
             ) AS reviewCount,
 
-            -- 댓글 개수 (최상위/대댓글 모두 포함, 활성만)
+            -- 댓글 개수 (리뷰 댓글 + 회차 댓글, 최상위/대댓글 모두 포함, 활성만)
             (SELECT COUNT(1)
              FROM comments c
              WHERE c.user_id = #{userId}
                AND c.status = 'ACTIVE'
+            ) + (SELECT COUNT(1)
+             FROM episode_comments ec
+             WHERE ec.user_id = #{userId}
+               AND ec.status = 'ACTIVE'
             ) AS commentCount
     </select>
 

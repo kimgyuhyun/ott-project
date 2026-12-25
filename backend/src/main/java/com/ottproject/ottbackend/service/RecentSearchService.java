@@ -32,7 +32,9 @@ public class RecentSearchService {
     private static final String KEY_PREFIX = "ott:recent-search:v1:";
     private static final String ENTRY_DELIM = "\t"; // "원문\t정규화값"
     private static final int MAX_SIZE = 10;
-    private static final int TTL_DAYS = 30;
+    private static final String ANON_SUBJECT_PREFIX = "anon:"; // SearchController 가 비로그인 주체에 붙이는 접두
+    private static final Duration USER_TTL = Duration.ofDays(30);
+    private static final Duration ANON_TTL = Duration.ofDays(7); // 쿠키를 지우면 다시 찾을 수 없으므로 짧게 둔다
 
     // 금지어 패턴 (예시)
     private static final Set<String> FORBIDDEN_TERMS = Set.of("admin", "root", "password", "test", "null", "undefined");
@@ -109,7 +111,7 @@ public class RecentSearchService {
             }
 
             // 슬라이딩 TTL 갱신
-            redisTemplate.expire(key, Duration.ofDays(TTL_DAYS));
+            redisTemplate.expire(key, ttl(subjectId));
 
             log.info("[Search][Recent] LIST end ms={} len={}", System.currentTimeMillis() - startTime, results.size());
             return results;
@@ -156,7 +158,7 @@ public class RecentSearchService {
                     sanitized,
                     normalized,
                     String.valueOf(MAX_SIZE),
-                    String.valueOf(TTL_DAYS * 24 * 60 * 60));
+                    String.valueOf(ttl(subjectId).toSeconds()));
 
             // 결과 파싱
             List<String> results = new ArrayList<>();
@@ -200,7 +202,7 @@ public class RecentSearchService {
                     Collections.singletonList(key),
                     sanitized,
                     normalized,
-                    String.valueOf(TTL_DAYS * 24 * 60 * 60));
+                    String.valueOf(ttl(subjectId).toSeconds()));
 
             // 결과 파싱
             List<String> results = new ArrayList<>();
@@ -247,6 +249,10 @@ public class RecentSearchService {
      */
     private String buildKey(String subjectId) {
         return KEY_PREFIX + subjectId;
+    }
+
+    private static Duration ttl(String subjectId) {
+        return subjectId.startsWith(ANON_SUBJECT_PREFIX) ? ANON_TTL : USER_TTL;
     }
 
     /**

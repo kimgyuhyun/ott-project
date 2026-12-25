@@ -2,6 +2,7 @@ package com.ottproject.ottbackend.controller;
 
 import com.ottproject.ottbackend.dto.PaymentCompleteRequestDto;
 import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
+import com.ottproject.ottbackend.dto.ProrationQuoteResponseDto;
 import com.ottproject.ottbackend.service.ProrationPaymentService;
 import com.ottproject.ottbackend.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
  * - 플랜 업그레이드 시 차액 결제 세션 생성 및 완료 처리를 담당한다.
  *
  * 엔드포인트 개요
+ * - GET /api/payments/proration/calculate: 결제창에 뜰 차액 조회
  * - POST /api/payments/proration: 차액 결제 세션 생성
  * - POST /api/payments/proration/{paymentId}/complete: 차액 결제 완료 처리
  */
@@ -29,6 +31,16 @@ import org.springframework.web.bind.annotation.*;
 public class ProrationPaymentController {
     private final ProrationPaymentService prorationPaymentService;
     private final SecurityUtil securityUtil;
+
+    @Operation(summary = "차액 조회", description = "지금 플랜을 올리면 결제할 차액을 돌려줍니다. 결제는 만들지 않습니다.")
+    @ApiResponse(responseCode = "200", description = "조회 성공")
+    @ApiResponse(responseCode = "400", description = "지금은 차액 결제를 할 수 없음: 유효한 구독 없음, 업그레이드 아님, 남은 기간 하루 미만, 정기결제 처리 중")
+    @GetMapping("/api/payments/proration/calculate")
+    public ResponseEntity<ProrationQuoteResponseDto> quoteProration(
+            @RequestParam String planCode, HttpSession session) {
+        Long userId = securityUtil.requireCurrentUserId(session);
+        return ResponseEntity.ok(prorationPaymentService.quoteProration(userId, planCode));
+    }
 
     @Operation(summary = "차액 결제 세션 생성", description = "플랜 업그레이드 시 차액 결제 세션을 생성합니다.")
     @ApiResponse(responseCode = "200", description = "세션 생성 성공")

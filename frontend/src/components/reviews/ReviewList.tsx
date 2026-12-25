@@ -16,7 +16,8 @@ import {
 import { createComment } from "@/lib/api/comments";
 import Star from "@/components/ui/Star";
 import DropdownMenu from "@/components/ui/DropdownMenu";
-import { getCurrentUser } from "@/lib/api/auth";
+import { useAuth } from "@/lib/AuthContext";
+import { fetchMoreItems, mergeFirstPage } from "@/lib/pagedList";
 import CommentList from "./CommentList";
 import styles from "./ReviewList.module.css";
 // 리뷰 캐노니컬 타입(ReviewResponseDto 대응)
@@ -34,7 +35,13 @@ export default function ReviewList({
 }: ReviewListProps) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { user } = useAuth();
+  const currentUser: CurrentUser | null = user
+    ? { id: Number(user.id), username: user.username }
+    : null;
   const [editingReview, setEditingReview] = useState<Review | null>(null);
   const [newReview, setNewReview] = useState({ content: "" });
   const [newComment, setNewComment] = useState({ content: "" });
@@ -72,18 +79,17 @@ export default function ReviewList({
   const [ratingLoading, setRatingLoading] = useState(false);
   const [ratingError, setRatingError] = useState<string | null>(null);
   const scrollYRef = useRef<number>(0);
-  const [commentRefreshTrigger, setCommentRefreshTrigger] = useState(0);
+  const listVersionRef = useRef(0); // 정렬을 바꾸기 전에 보낸 요청의 응답을 버린다
+  const [openComments, setOpenComments] = useState<Set<number>>(new Set());
+  const [commentRefreshTriggers, setCommentRefreshTriggers] = useState<
+    Record<number, number>
+  >({});
   const [isReviewFocused, setIsReviewFocused] = useState(false);
 
   useEffect(() => {
     loadReviews();
-    loadRatings();
   }, [animeId, sortBy]);
 
-  // 사용자 정보는 리뷰 작성 시에만 필요하므로 별도로 로드
-  useEffect(() => {
-    loadCurrentUser();
-  }, []);
   // animeId 변경 시 별점 통계 항상 로드
   useEffect(() => {
     console.log("🔄 loadRatings triggered by animeId change:", animeId);
@@ -192,23 +198,15 @@ export default function ReviewList({
     }
   };
 
-  const loadCurrentUser = async () => {
-    try {
-      const user = await getCurrentUser();
-      setCurrentUser(user);
-    } catch (error) {
-      console.log("사용자 정보 로드 실패 (리뷰 조회에는 영향 없음):", error);
-      // 사용자 정보 로드 실패해도 리뷰 조회는 계속 진행
-    }
-  };
-
   const loadReviews = async () => {
+    const version = ++listVersionRef.current;
     try {
       setIsLoading(true);
       saveScroll();
       console.log("🔍 리뷰 로드 시작 - animeId:", animeId, "sortBy:", sortBy);
 
       const data = await getAnimeReviews(animeId, sortBy);
+      if (version !== listVersionRef.current) return;
       console.log("📡 API 응답 데이터:", data);
 
       // PagedResponse<Review> 이므로 items 를 그대로 사용
@@ -229,16 +227,61 @@ export default function ReviewList({
       }
 
       setReviews(reviewsData);
+      setHasMore(reviewsData.length < data.total);
 
       // 사용자 평점은 Rating API에서 로드함
     } catch (error) {
+      if (version !== listVersionRef.current) return;
       console.error("❌ 리뷰 로드 실패:", error);
       setReviews([]);
+      setHasMore(false);
     } finally {
-      setIsLoading(false);
+      if (version === listVersionRef.current) setIsLoading(false);
       // 데이터 반영 후 스크롤 복원
       setTimeout(() => restoreScroll(), 0);
     }
+  };
+
+  // 첫 쪽만 다시 읽는다. 펼쳐 둔 리뷰와 댓글은 그대로 둔다.
+  const refreshFirstPage = async () => {
+    const version = listVersionRef.current;
+    try {
+      const data = await getAnimeReviews(animeId, sortBy);
+      if (version !== listVersionRef.current) return;
+      setReviews((prev) => mergeFirstPage(data.items, prev));
+      setHasMore(
+        (prev) =>
+          prev || mergeFirstPage(data.items, reviews).length < data.total,
+      );
+    } catch (error) {
+      console.error("❌ 리뷰 새로고침 실패:", error);
+    }
+  };
+
+  const loadMoreReviews = async () => {
+    const version = listVersionRef.current;
+    setIsLoadingMore(true);
+    try {
+      const more = await fetchMoreItems(reviews, (page) =>
+        getAnimeReviews(animeId, sortBy, page),
+      );
+      if (version !== listVersionRef.current) return;
+      setReviews((prev) => [...prev, ...more.items]);
+      setHasMore(more.hasMore);
+    } catch (error) {
+      console.error("❌ 리뷰 더 보기 실패:", error);
+      alert("리뷰를 불러오는 데에 실패했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  const toggleComments = (reviewId: number) => {
+    setOpenComments((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(reviewId)) next.add(reviewId);
+      return next;
+    });
   };
 
   // 평점 분포 계산
@@ -339,13 +382,16 @@ export default function ReviewList({
       return;
     }
 
+    setIsSubmitting(true);
     try {
       await createReview(animeId, { content: newReview.content });
       setNewReview({ content: "" });
-      await loadReviews();
+      await refreshFirstPage();
     } catch (error) {
       console.error("리뷰 작성 실패:", error);
       alert("리뷰 작성에 실패했습니다. 다시 시도해주세요.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -353,25 +399,25 @@ export default function ReviewList({
     if (!editingReview || !editingReview.content.trim()) return;
 
     saveScroll();
-    const prev = reviews;
     const targetId = editingReview.id;
     const newContent = editingReview.content;
 
-    setReviews((prevReviews) =>
-      prevReviews.map((r) =>
-        r.id === targetId ? { ...r, content: newContent } : r,
-      ),
-    );
-    setEditingReview(null);
-
+    setIsSubmitting(true);
     try {
       await updateReview(animeId, targetId, { content: newContent });
+      setReviews((prevReviews) =>
+        prevReviews.map((r) =>
+          r.id === targetId ? { ...r, content: newContent } : r,
+        ),
+      );
+      setEditingReview(null);
       restoreScroll();
     } catch (error) {
       console.error("리뷰 수정 실패:", error);
-      setReviews(prev);
-      loadReviews();
+      alert("리뷰 수정에 실패했습니다. 다시 시도해주세요.");
       setTimeout(() => restoreScroll(), 0);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -388,7 +434,7 @@ export default function ReviewList({
     } catch (error) {
       console.error("리뷰 삭제 실패:", error);
       setReviews(prev);
-      loadReviews();
+      refreshFirstPage();
       setTimeout(() => restoreScroll(), 0);
     }
   };
@@ -767,7 +813,7 @@ export default function ReviewList({
               </button>
               <button
                 onClick={handleCreateReview}
-                disabled={!newReview.content.trim()}
+                disabled={isSubmitting || !newReview.content.trim()}
                 className={styles.submitButton}
               >
                 작성하기
@@ -819,6 +865,7 @@ export default function ReviewList({
                       }
                       className={styles.editTextarea}
                       rows={4}
+                      maxLength={1000}
                     />
                   </div>
                   <div className={styles.editButtons}>
@@ -830,6 +877,7 @@ export default function ReviewList({
                     </button>
                     <button
                       onClick={handleUpdateReview}
+                      disabled={isSubmitting}
                       className={styles.saveButton}
                     >
                       수정
@@ -992,6 +1040,13 @@ export default function ReviewList({
                     <span>{review.likeCount}</span>
                   </button>
 
+                  <button
+                    onClick={() => toggleComments(review.id)}
+                    className={styles.commentButton}
+                  >
+                    {openComments.has(review.id) ? "댓글 숨기기" : "댓글 보기"}
+                  </button>
+
                   {currentUser && (
                     <button
                       onClick={() =>
@@ -1009,7 +1064,7 @@ export default function ReviewList({
                       >
                         <path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4l4 4 4-4h4c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z" />
                       </svg>
-                      댓글
+                      댓글 쓰기
                     </button>
                   )}
                 </div>
@@ -1028,6 +1083,7 @@ export default function ReviewList({
                       placeholder="댓글을 작성해주세요..."
                       className={styles.reviewCommentTextarea}
                       rows={3}
+                      maxLength={500}
                     />
                     <div className={styles.reviewCommentFormButtons}>
                       <button
@@ -1042,6 +1098,7 @@ export default function ReviewList({
                       <button
                         onClick={async () => {
                           if (!newComment.content.trim()) return;
+                          setIsSubmitting(true);
                           try {
                             saveScroll();
                             await createComment(review.id, {
@@ -1049,15 +1106,26 @@ export default function ReviewList({
                             });
                             setNewComment({ content: "" });
                             setShowCommentForm(null);
-                            // 해당 리뷰의 댓글만 새로고침
-                            setCommentRefreshTrigger((prev) => prev + 1);
+                            // 해당 리뷰의 댓글만 펼쳐서 새로고침
+                            setOpenComments((prev) =>
+                              new Set(prev).add(review.id),
+                            );
+                            setCommentRefreshTriggers((prev) => ({
+                              ...prev,
+                              [review.id]: (prev[review.id] ?? 0) + 1,
+                            }));
                             setTimeout(() => restoreScroll(), 0);
                           } catch (error) {
                             console.error("댓글 작성 실패:", error);
+                            alert(
+                              "댓글 작성에 실패했습니다. 다시 시도해주세요.",
+                            );
                             setTimeout(() => restoreScroll(), 0);
+                          } finally {
+                            setIsSubmitting(false);
                           }
                         }}
-                        disabled={!newComment.content.trim()}
+                        disabled={isSubmitting || !newComment.content.trim()}
                         className={styles.saveButton}
                       >
                         작성
@@ -1066,22 +1134,34 @@ export default function ReviewList({
                   </div>
                 )}
 
-                <CommentList
-                  reviewId={review.id}
-                  myRating={myRating ?? 0}
-                  refreshTrigger={commentRefreshTrigger}
-                  onCommentCreated={() => {
-                    // 댓글 작성 후 스크롤 위치 복원
-                    setTimeout(() => restoreScroll(), 0);
-                  }}
-                />
+                {openComments.has(review.id) && (
+                  <CommentList
+                    reviewId={review.id}
+                    myRating={myRating ?? 0}
+                    refreshTrigger={commentRefreshTriggers[review.id]}
+                    onCommentCreated={() => {
+                      // 댓글 작성 후 스크롤 위치 복원
+                      setTimeout(() => restoreScroll(), 0);
+                    }}
+                  />
+                )}
               </div>
             )}
           </div>
         ))}
       </div>
 
-      {reviews.length === 0 && (
+      {hasMore && (
+        <button
+          onClick={loadMoreReviews}
+          disabled={isLoadingMore}
+          className={styles.expandButton}
+        >
+          리뷰 더 보기
+        </button>
+      )}
+
+      {reviews.length === 0 && !hasMore && (
         <div className={styles.emptyState}>
           아직 리뷰가 없습니다. 첫 번째 리뷰를 작성해보세요!
         </div>

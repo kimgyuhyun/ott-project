@@ -10,7 +10,10 @@ import {
   getPortOneMerchantCode,
 } from "@/lib/portone/loadPortOne";
 import { useAuth } from "@/lib/AuthContext";
-import { resolveConfirmOutcome } from "@/lib/paymentConfirmation";
+import {
+  PAYMENT_PENDING_MESSAGE,
+  resolveConfirmOutcome,
+} from "@/lib/paymentConfirmation";
 import type { IamportRequestPayData, IamportResponse } from "@/types/iamport";
 import {
   PaymentError,
@@ -244,8 +247,7 @@ export const usePayment = () => {
                 success: false,
                 pending: true,
                 paymentId,
-                errorMessage:
-                  "결제 확인이 늦어지고 있습니다. 확인되면 멤버십이 자동으로 시작되니 다시 결제하지 마세요. 10분이 지나도 시작되지 않으면 고객센터로 문의해 주세요.",
+                errorMessage: PAYMENT_PENDING_MESSAGE,
               });
               return;
             }

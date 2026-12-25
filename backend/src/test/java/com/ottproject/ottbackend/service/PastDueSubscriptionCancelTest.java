@@ -202,13 +202,13 @@ class PastDueSubscriptionCancelTest {
     }
 
     /**
-     * 결제 실패 웹훅이 만드는 PAST_DUE: ACTIVE 이던 구독이 만료일 전에 연체로 바뀐 상태.
+     * 만료일이 남아 있는데 연체로 표시된 구독.
      */
-    private Long savePastDueFromWebhook(LocalDateTime now) {
+    private Long savePastDueWithTimeLeft(LocalDateTime now) {
         MembershipSubscription sub =
                 MembershipSubscription.createSubscription(user, plan, now.minusDays(5), now.plusDays(25));
         sub.scheduleNextBillingAt(now.plusDays(25));
-        sub.applyPaymentFailure(now); // → PAST_DUE, retryCount 는 그대로
+        sub.markPastDue();
         return subscriptionRepository.save(sub).getId();
     }
 
@@ -230,9 +230,9 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
-    @DisplayName("웹훅이 만든 PAST_DUE(만료일 전) 구독도 해지된다")
-    void cancelStopsRenewalOfPastDueFromWebhook() {
-        Long id = savePastDueFromWebhook(LocalDateTime.now());
+    @DisplayName("만료일이 남은 PAST_DUE 구독도 해지된다")
+    void cancelStopsRenewalOfPastDueWithTimeLeft() {
+        Long id = savePastDueWithTimeLeft(LocalDateTime.now());
 
         Throwable thrown = catchThrowable(() -> service.cancel(user.getId(), noKey()));
 
@@ -281,10 +281,9 @@ class PastDueSubscriptionCancelTest {
     }
 
     @Test
-    @DisplayName(
-            "should return 200 and persist immediate cancellation when a webhook-created past-due subscription has time remaining")
-    void cancelPastDueFromWebhookViaHttp() throws Exception {
-        Long id = savePastDueFromWebhook(LocalDateTime.now());
+    @DisplayName("should return 200 and persist immediate cancellation when a past-due subscription has time remaining")
+    void cancelPastDueWithTimeLeftViaHttp() throws Exception {
+        Long id = savePastDueWithTimeLeft(LocalDateTime.now());
 
         cancelViaHttp().andExpect(status().isOk());
 
@@ -300,7 +299,7 @@ class PastDueSubscriptionCancelTest {
                 .save(MembershipSubscription.createSubscription(user, plan, now.minusDays(20), activeEnd))
                 .getId();
         Long batchId = savePastDueFromBatch(now);
-        Long webhookId = savePastDueFromWebhook(now);
+        Long withTimeLeftId = savePastDueWithTimeLeft(now);
 
         cancelViaHttp().andExpect(status().isOk());
 
@@ -311,7 +310,7 @@ class PastDueSubscriptionCancelTest {
             assertThat(active.isAutoRenew()).isFalse();
         });
         assertImmediateCancellation(batchId);
-        assertImmediateCancellation(webhookId);
+        assertImmediateCancellation(withTimeLeftId);
     }
 
     @Test
@@ -334,17 +333,17 @@ class PastDueSubscriptionCancelTest {
     void cancelSendsOnePastDueNoticeAndClearsPlanChange() {
         LocalDateTime now = LocalDateTime.now();
         Long batchId = savePastDueFromBatch(now);
-        Long webhookId = savePastDueFromWebhook(now);
+        Long withTimeLeftId = savePastDueWithTimeLeft(now);
         MembershipSubscription scheduled =
-                subscriptionRepository.findById(webhookId).orElseThrow();
+                subscriptionRepository.findById(withTimeLeftId).orElseThrow();
         scheduled.schedulePlanChange(plan, now.plusDays(20), PlanChangeType.DOWNGRADE);
         subscriptionRepository.save(scheduled);
 
         service.cancel(user.getId(), noKey());
 
         assertImmediateCancellation(batchId);
-        assertImmediateCancellation(webhookId);
-        assertThat(subscriptionRepository.findById(webhookId)).get().satisfies(canceled -> {
+        assertImmediateCancellation(withTimeLeftId);
+        assertThat(subscriptionRepository.findById(withTimeLeftId)).get().satisfies(canceled -> {
             assertThat(canceled.getNextPlan()).isNull();
             assertThat(canceled.getPlanChangeScheduledAt()).isNull();
             assertThat(canceled.getChangeType()).isNull();

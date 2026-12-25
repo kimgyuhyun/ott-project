@@ -102,10 +102,10 @@ export async function processProrationPayment(
   }
 }
 
-// 차액 계산 조회
+// 결제창에 뜰 차액 조회. 지금 차액 결제를 할 수 없으면 서버가 이유를 담아 400 을 준다.
 export async function calculateProrationAmount(planCode: string) {
   return apiCall<ProrationAmountResponse>(
-    `/api/payments/proration/calculate?planCode=${planCode}`,
+    `/api/payments/proration/calculate?planCode=${encodeURIComponent(planCode)}`,
   );
 }
 
@@ -131,14 +131,5 @@ export interface ProrationPaymentResponse {
 }
 
 export interface ProrationAmountResponse {
-  prorationAmount: number;
-  currentPlan: {
-    name: string;
-    monthlyPrice: number;
-  };
-  targetPlan: {
-    name: string;
-    monthlyPrice: number;
-  };
-  remainingDays: number;
+  amount: number; // 지금 결제하면 결제창에 뜰 금액(원)
 }

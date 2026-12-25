@@ -192,6 +192,15 @@ public class EpisodeCommentsService {
 
         EpisodeComment reply = EpisodeComment.createReply(user, episode, parent, content); // 댓글 엔티티 생성
 
-        return commentRepository.save(reply).getId(); // 저장 후 생성 PK 반환
+        EpisodeComment savedReply = commentRepository.save(reply);
+
+        // 답글 알림이 실패해도 답글은 저장한다
+        try {
+            notificationTriggerService.triggerEpisodeCommentNotification(savedReply);
+        } catch (Exception e) {
+            log.warn("reply notification failed (ignored)", e);
+        }
+
+        return savedReply.getId(); // 생성 PK 반환
     }
 }

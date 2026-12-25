@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.ottproject.ottbackend.dto.admin.AdminEpisodeDetailDto;
@@ -32,9 +33,8 @@ import org.springframework.web.server.ResponseStatusException;
  * AdminEpisodeService 단위 테스트
  *
  * 지키려는 규칙
- * - 에피소드가 저장되면 찜한 사용자 알림 트리거가 반드시 호출된다.
- *   이 호출이 이 API 를 만든 이유다 — 그 전까지 triggerEpisodeUpdateNotification 은 호출부가 없는 죽은 코드였다.
- * - 같은 작품에 같은 화수를 두 번 등록할 수 없다(중복 등록 시 알림도 두 번 나간다).
+ * - 찜한 사용자 알림은 회차가 비공개에서 공개로 바뀔 때 한 번 나간다. 등록 직후에는 아직 볼 수 없으므로 알리지 않는다.
+ * - 같은 작품에 같은 화수를 두 번 등록할 수 없다.
  */
 @ExtendWith(MockitoExtension.class)
 class AdminEpisodeServiceTest {
@@ -77,15 +77,16 @@ class AdminEpisodeServiceTest {
     }
 
     @Test
-    @DisplayName("저장에 성공하면 관심작품 업데이트 알림 트리거가 호출된다")
-    void triggersNotificationAfterSave() {
+    @DisplayName("등록만으로는 알리지 않는다 - 등록한 회차는 비공개라 아직 볼 수 없다")
+    void doesNotNotifyOnCreate() {
         given(animeRepository.findById(1L)).willReturn(Optional.of(anime));
         given(episodeRepository.findByAnime_Id(1L)).willReturn(List.of());
         given(episodeRepository.saveAndFlush(any(Episode.class))).willAnswer(invocation -> invocation.getArgument(0));
 
-        service.createEpisode(1L, request(1));
+        AdminEpisodeDetailDto created = service.createEpisode(1L, request(1));
 
-        verify(notificationTriggerService).triggerEpisodeUpdateNotification(any(Episode.class));
+        assertThat(created.getIsReleased()).isFalse();
+        verify(notificationTriggerService, never()).triggerEpisodeUpdateNotification(any(Episode.class));
     }
 
     @Test
@@ -279,11 +280,43 @@ class AdminEpisodeServiceTest {
                     .hasMessageContaining("에피소드가 존재하지 않습니다");
         }
 
+        @Test
+        @DisplayName("비공개에서 공개로 바뀌면 찜한 사용자에게 알린다")
+        void notifiesWhenReleased() {
+            Episode episode = episodeWithId(10L, 1);
+            given(episodeRepository.findById(10L)).willReturn(Optional.of(episode));
+            EpisodeUpdateRequest req = updateRequest();
+            req.setIsReleased(true);
+
+            service.updateEpisode(1L, 10L, req);
+            service.updateEpisode(1L, 10L, req); // 이미 공개된 회차를 다시 저장해도 또 알리지 않는다
+
+            verify(notificationTriggerService, times(1)).triggerEpisodeUpdateNotification(episode);
+        }
+
+        @Test
+        @DisplayName("숨긴 작품이나 숨긴 회차는 공개로 바꿔도 알리지 않는다")
+        void doesNotNotifyWhenHidden() {
+            Episode hiddenEpisode = episodeWithId(10L, 1);
+            hiddenEpisode.setIsActive(false);
+            given(episodeRepository.findById(10L)).willReturn(Optional.of(hiddenEpisode));
+            Episode episodeOfHiddenAnime = episodeWithId(20L, 2);
+            given(episodeRepository.findById(20L)).willReturn(Optional.of(episodeOfHiddenAnime));
+            EpisodeUpdateRequest req = updateRequest();
+            req.setIsReleased(true);
+
+            service.updateEpisode(1L, 10L, req);
+            anime.setIsActive(false);
+            service.updateEpisode(1L, 20L, req);
+
+            verify(notificationTriggerService, never()).triggerEpisodeUpdateNotification(any(Episode.class));
+        }
+
         /**
-         * 수정은 새 화수가 아니다. 찜한 사용자에게 다시 알리면 스팸이 된다.
+         * 제목·주소 수정은 새 화수가 아니다. 찜한 사용자에게 다시 알리면 스팸이 된다.
          */
         @Test
-        @DisplayName("수정에는 알림을 보내지 않는다")
+        @DisplayName("공개 여부가 바뀌지 않는 수정에는 알림을 보내지 않는다")
         void doesNotNotifyOnUpdate() {
             Episode episode = episodeWithId(10L, 1);
             given(episodeRepository.findById(10L)).willReturn(Optional.of(episode));

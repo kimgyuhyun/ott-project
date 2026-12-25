@@ -6,9 +6,10 @@ import {
   updateUserSettings,
   changePassword,
 } from "@/lib/api/user";
-import { withdraw } from "@/lib/api/auth";
-import { getErrorMessage } from "@/lib/errorMessage";
+import { logoutAllDevices, withdraw } from "@/lib/api/auth";
+import { getErrorMessage, getErrorStatus } from "@/lib/errorMessage";
 import { useAuth } from "@/lib/AuthContext";
+import type { UserSettings } from "@/types/mypage";
 import styles from "./settings.module.css";
 
 /**
@@ -17,19 +18,8 @@ import styles from "./settings.module.css";
  */
 export default function SettingsPage() {
   const { user, logout } = useAuth();
-  type Notifications = {
-    workUpdates?: boolean;
-    communityActivity?: boolean;
-    eventBenefits?: boolean;
-  };
-  type EmailNotifications = { eventBenefits?: boolean };
-  type Settings = {
-    theme?: string;
-    language?: string;
-    notifications?: Notifications | boolean;
-    emailNotifications?: EmailNotifications;
-  };
-  const [userSettings, setUserSettings] = useState<Settings | null>(null);
+  type NotificationKey =
+    "notificationWorkUpdates" | "notificationCommunityActivity";
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -39,18 +29,12 @@ export default function SettingsPage() {
     document.documentElement.setAttribute("data-theme", "dark");
   }, []);
 
-  // 폼 상태
-  const [settingsForm, setSettingsForm] = useState({
-    notifications: {
-      workUpdates: false,
-      communityActivity: false,
-      eventBenefits: false,
-    },
-    emailNotifications: {
-      eventBenefits: true,
-    },
-    theme: "light", // light, dark, system
+  // 알림 수신 여부. 서버의 기본값은 켜짐이다
+  const [notifications, setNotifications] = useState({
+    notificationWorkUpdates: true,
+    notificationCommunityActivity: true,
   });
+  const [isSavingNotification, setIsSavingNotification] = useState(false);
 
   const [passwordForm, setPasswordForm] = useState({
     currentPassword: "",
@@ -65,38 +49,11 @@ export default function SettingsPage() {
         setIsLoading(true);
         setError(null);
 
-        const settingsData = await getUserSettings();
-        const settings = (settingsData as Settings) || {
-          theme: "light",
-          language: "ko",
-          notifications: {
-            workUpdates: false,
-            communityActivity: false,
-            eventBenefits: false,
-          },
-          emailNotifications: { eventBenefits: true },
-        };
-
-        setUserSettings(settings);
-        setSettingsForm({
-          notifications: {
-            workUpdates:
-              (typeof settings.notifications === "object" &&
-                settings.notifications?.workUpdates) ||
-              false,
-            communityActivity:
-              (typeof settings.notifications === "object" &&
-                settings.notifications?.communityActivity) ||
-              false,
-            eventBenefits:
-              (typeof settings.notifications === "object" &&
-                settings.notifications?.eventBenefits) ||
-              false,
-          },
-          emailNotifications: {
-            eventBenefits: settings.emailNotifications?.eventBenefits !== false,
-          },
-          theme: settings.theme || "light",
+        const settings = (await getUserSettings()) as UserSettings | null;
+        setNotifications({
+          notificationWorkUpdates: settings?.notificationWorkUpdates !== false,
+          notificationCommunityActivity:
+            settings?.notificationCommunityActivity !== false,
         });
       } catch (err) {
         console.error("사용자 설정 로드 실패:", err);
@@ -109,17 +66,21 @@ export default function SettingsPage() {
     loadUserSettings();
   }, []);
 
-  // 설정 저장
-  const handleSaveSettings = async () => {
+  // 알림 설정은 바꾸는 즉시 그 값만 저장하고, 실패하면 되돌린다
+  const handleNotificationChange = async (
+    key: NotificationKey,
+    checked: boolean,
+  ) => {
+    setNotifications((prev) => ({ ...prev, [key]: checked }));
+    setIsSavingNotification(true);
     try {
-      setIsSaving(true);
-      await updateUserSettings(settingsForm);
-      alert("설정이 저장되었습니다.");
+      await updateUserSettings({ [key]: checked });
     } catch (err) {
-      console.error("설정 저장 실패:", err);
-      alert("설정 저장에 실패했습니다.");
+      console.error("알림 설정 저장 실패:", err);
+      setNotifications((prev) => ({ ...prev, [key]: !checked }));
+      alert("알림 설정을 저장하지 못했습니다. 다시 시도해주세요.");
     } finally {
-      setIsSaving(false);
+      setIsSavingNotification(false);
     }
   };
 
@@ -156,6 +117,27 @@ export default function SettingsPage() {
     await logout();
   };
 
+  // 모든 기기에서 로그아웃
+  const handleLogoutAll = async () => {
+    try {
+      setIsSaving(true);
+      await logoutAllDevices();
+      // 서버가 이 기기의 세션도 끝냈으므로 남은 로그인 흔적을 지우고 로그아웃과 같은 화면으로 보낸다
+      localStorage.removeItem("user");
+      window.location.href = "/";
+    } catch (err) {
+      console.error("모든 기기에서 로그아웃 실패:", err);
+      if (getErrorStatus(err) === 401) {
+        // 이 기기는 이미 로그아웃된 상태다. 다른 기기를 끊으려면 다시 로그인해야 한다
+        alert("로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요.");
+        window.location.href = "/login";
+        return;
+      }
+      alert("모든 기기에서 로그아웃하지 못했습니다. 다시 시도해 주세요.");
+      setIsSaving(false); // 성공 시에는 페이지를 떠나므로 실패 경로에서만 되돌린다
+    }
+  };
+
   // 회원탈퇴
   // 되돌릴 수 없는 작업이라 실행 전에 결과를 명시한 확인을 한 번 받는다.
   const handleWithdraw = async () => {
@@ -178,13 +160,6 @@ export default function SettingsPage() {
       alert(getErrorMessage(err) ?? "회원탈퇴에 실패했습니다.");
       setIsSaving(false); // 성공 시에는 페이지를 떠나므로 실패 경로에서만 되돌린다
     }
-  };
-
-  // 테마 변경
-  const handleThemeChange = (theme: string) => {
-    setSettingsForm({ ...settingsForm, theme });
-    // 테마 변경 로직 구현
-    console.log("테마 변경:", theme);
   };
 
   if (isLoading) {
@@ -251,7 +226,8 @@ export default function SettingsPage() {
                   로그아웃
                 </button>
                 <button
-                  onClick={handleLogout}
+                  onClick={handleLogoutAll}
+                  disabled={isSaving}
                   className={styles.logoutAllButton}
                 >
                   모든 기기에서 로그아웃
@@ -288,15 +264,13 @@ export default function SettingsPage() {
                 <label className={styles.checkboxItem}>
                   <input
                     type="checkbox"
-                    checked={settingsForm.notifications.workUpdates}
+                    checked={notifications.notificationWorkUpdates}
+                    disabled={isSavingNotification}
                     onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        notifications: {
-                          ...settingsForm.notifications,
-                          workUpdates: e.target.checked,
-                        },
-                      })
+                      handleNotificationChange(
+                        "notificationWorkUpdates",
+                        e.target.checked,
+                      )
                     }
                     className={styles.checkbox}
                   />
@@ -308,65 +282,18 @@ export default function SettingsPage() {
                 <label className={styles.checkboxItem}>
                   <input
                     type="checkbox"
-                    checked={settingsForm.notifications.communityActivity}
+                    checked={notifications.notificationCommunityActivity}
+                    disabled={isSavingNotification}
                     onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        notifications: {
-                          ...settingsForm.notifications,
-                          communityActivity: e.target.checked,
-                        },
-                      })
+                      handleNotificationChange(
+                        "notificationCommunityActivity",
+                        e.target.checked,
+                      )
                     }
                     className={styles.checkbox}
                   />
                   <span className={styles.checkboxLabel}>
                     커뮤니티 활동 소식
-                  </span>
-                </label>
-
-                <label className={styles.checkboxItem}>
-                  <input
-                    type="checkbox"
-                    checked={settingsForm.notifications.eventBenefits}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        notifications: {
-                          ...settingsForm.notifications,
-                          eventBenefits: e.target.checked,
-                        },
-                      })
-                    }
-                    className={styles.checkbox}
-                  />
-                  <span className={styles.checkboxLabel}>
-                    이벤트 및 혜택 정보 소식
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            <div className={styles.notificationGroup}>
-              <h3 className={styles.notificationGroupTitle}>이메일 알림</h3>
-              <div className={styles.checkboxGroup}>
-                <label className={styles.checkboxItem}>
-                  <input
-                    type="checkbox"
-                    checked={settingsForm.emailNotifications.eventBenefits}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        emailNotifications: {
-                          ...settingsForm.emailNotifications,
-                          eventBenefits: e.target.checked,
-                        },
-                      })
-                    }
-                    className={styles.checkbox}
-                  />
-                  <span className={styles.checkboxLabel}>
-                    이벤트 및 혜택 정보 소식
                   </span>
                 </label>
               </div>

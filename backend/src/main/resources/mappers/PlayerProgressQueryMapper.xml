@@ -22,6 +22,7 @@
 		on conflict (user_id, episode_id) do update set <!-- 유니크 제약(user_id, episode_id) 기준 갱신 -->
 			position_sec = excluded.position_sec,
 			duration_sec = excluded.duration_sec,
+			hidden_in_recent = case when excluded.updated_at &gt; episode_progress.updated_at then false else episode_progress.hidden_in_recent end, <!-- 숨긴 뒤에 다시 보면 최근본 목록에 돌아온다 -->
 			updated_at = excluded.updated_at
 		where episode_progress.updated_at &lt;= excluded.updated_at <!-- DB 값이 더 최신이면 덮어쓰지 않음(지연 반영분 역주행 방지) -->
 	</insert> <!-- insert 끝 -->
@@ -40,6 +41,7 @@
 				coalesce(#{positionSec,jdbcType=INTEGER}, episode_progress.position_sec),
 				coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec)), <!-- 위치가 길이를 넘지 않도록 보정 -->
 			duration_sec = coalesce(#{durationSec,jdbcType=INTEGER}, episode_progress.duration_sec),
+			hidden_in_recent = case when excluded.updated_at &gt; episode_progress.updated_at then false else episode_progress.hidden_in_recent end, <!-- 숨긴 뒤에 다시 보면 최근본 목록에 돌아온다 -->
 			updated_at = #{updatedAt}
 	</insert> <!-- insert 끝 -->
 

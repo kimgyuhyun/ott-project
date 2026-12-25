@@ -201,6 +201,15 @@ public class ReviewCommentsService {
                 content // 내용
                 ); // 엔티티 생성 완료
 
-        return commentRepository.save(reply).getId(); // 저장 후 생성 PK 반환
+        Comment savedReply = commentRepository.save(reply);
+
+        // 답글 알림이 실패해도 답글은 저장한다
+        try {
+            notificationTriggerService.triggerReviewCommentNotification(savedReply);
+        } catch (Exception e) {
+            log.warn("reply notification failed (ignored)", e);
+        }
+
+        return savedReply.getId(); // 생성 PK 반환
     }
 }

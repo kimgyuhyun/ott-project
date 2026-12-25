@@ -232,8 +232,11 @@ export function attachHls(
             return;
           }
           if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) instance.startLoad();
-          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR)
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            // 첫 재생목록을 못 받았으면 startLoad 가 다시 받을 것이 없어 아무 일도 하지 않는다.
+            if (instance.levels.length === 0) fail(network);
+            else instance.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR)
             instance.recoverMediaError();
           else fail(failed);
         });

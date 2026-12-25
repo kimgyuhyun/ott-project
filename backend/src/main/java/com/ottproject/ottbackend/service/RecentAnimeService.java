@@ -48,6 +48,8 @@ public class RecentAnimeService {
         System.out.println("🔧 [SERVICE] 숨김 처리할 에피소드 수: " + episodeIds.size());
 
         if (!episodeIds.isEmpty()) {
+            // 버퍼에 남은 진행률을 먼저 DB 에 반영한다. 숨긴 뒤에 반영되면 "숨긴 다음에 다시 봤다"로 읽혀 숨김이 풀린다
+            progressBuffer.persist(userId, episodeIds);
             // 해당 에피소드들의 진행률을 hidden_in_recent = true로 업데이트
             progressQueryMapper.updateHiddenInRecent(userId, episodeIds, true);
             System.out.println("🔧 [SERVICE] 최근본 목록에서 숨김 처리 완료");

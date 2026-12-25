@@ -12,6 +12,7 @@ interface FilterModalProps {
   onItemToggle: (item: number | string) => void;
   onResetAll: () => void;
   type: "genre" | "tag" | "season" | "status" | "type";
+  disabled?: boolean;
 }
 
 /**
@@ -27,6 +28,7 @@ export default function FilterModal({
   onItemToggle,
   onResetAll,
   type,
+  disabled = false,
 }: FilterModalProps) {
   if (!isOpen) return null;
 
@@ -74,6 +76,7 @@ export default function FilterModal({
                   <input
                     type="checkbox"
                     checked={isSelected}
+                    disabled={disabled}
                     onChange={() => handleItemClick(key)}
                     className={`${styles.checkbox} ${styles[`${type}Checkbox`]}`}
                   />

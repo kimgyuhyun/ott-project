@@ -4,93 +4,105 @@ import { useRouter, useSearchParams } from "next/navigation";
 import styles from "./success.module.css";
 import { completePayment, checkPaymentStatus } from "@/lib/api/membership";
 import { processProrationPayment } from "@/lib/api/proration";
-import { resolveConfirmOutcome } from "@/lib/paymentConfirmation";
+import {
+  PAYMENT_PENDING_MESSAGE,
+  PRORATION_PENDING_MESSAGE,
+  resolveConfirmOutcome,
+  resolveProrationOutcome,
+} from "@/lib/paymentConfirmation";
 
 // 모바일 결제(m_redirect_url)는 결제창 콜백이 실행되지 않으므로,
 // 이 페이지가 리다이렉트 파라미터(paymentId/type/imp_uid)로 확정 API를 직접 호출한다.
-// 파라미터가 없으면(데스크톱 팝업 흐름: 콜백에서 이미 확정 후 이동) 기존처럼 성공만 표시한다.
-type ConfirmState = "confirming" | "success" | "error";
+// 성공은 서버가 확정했다고 답한 결제에만 보여 준다.
+type ConfirmState =
+  | { status: "confirming" | "success" }
+  | { status: "problem"; title: string; message: string; toManage?: boolean };
 
 function PaymentSuccessContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [confirmState, setConfirmState] = useState<ConfirmState>("confirming");
-  const [errorMessage, setErrorMessage] = useState<string>("");
+  const [confirmState, setConfirmState] = useState<ConfirmState>({
+    status: "confirming",
+  });
 
   useEffect(() => {
-    const impUid = searchParams.get("imp_uid");
-    const paymentId = searchParams.get("paymentId");
-    const type = searchParams.get("type");
+    // imp_uid 가 없어도 우리 결제 번호로 묻는다. 이미 처리된 결제면 서버가 결과를 준다.
+    const impUid = searchParams.get("imp_uid") ?? "";
+    const paymentId = Number(searchParams.get("paymentId"));
+    const isProration = searchParams.get("type") === "proration";
     const impSuccess =
       searchParams.get("imp_success") ?? searchParams.get("success");
 
-    // 데스크톱(팝업) 흐름: 콜백에서 이미 확정 완료 → 그대로 성공 표시
-    if (!paymentId || !impUid) {
-      setConfirmState("success");
+    // 아임포트가 실패로 리다이렉트한 경우
+    if (impSuccess === "false") {
+      setConfirmState({
+        status: "problem",
+        title: "결제에 실패했습니다",
+        message: searchParams.get("error_msg") || "결제에 실패했습니다.",
+        toManage: isProration,
+      });
       return;
     }
 
-    // 아임포트가 실패로 리다이렉트한 경우
-    if (impSuccess === "false") {
-      setErrorMessage(searchParams.get("error_msg") || "결제에 실패했습니다.");
-      setConfirmState("error");
+    if (!paymentId) {
+      setConfirmState({
+        status: "problem",
+        title: "확인할 결제 정보가 없습니다",
+        message: "멤버십 관리에서 결제 내역을 확인해주세요.",
+        toManage: true,
+      });
       return;
     }
 
     // 모바일 리다이렉트 흐름: 서버 확정 API 호출(서버가 아임포트 재검증 후 지급/플랜 변경)
     (async () => {
-      const id = Number(paymentId);
-      try {
-        if (type === "proration") {
-          const result = await processProrationPayment(id, impUid);
-          if (!result.success) {
-            // 이미 이용 중인 플랜이거나 구독이 끝났다. 구독은 그대로이고 이번 차액은 서버가 전액 환불한다.
-            setErrorMessage(
-              result.errorMessage || "차액 결제를 처리하지 못했습니다.",
-            );
-            setConfirmState("error");
-            return;
-          }
-        } else {
-          const outcome = await resolveConfirmOutcome(
-            () => completePayment(id, impUid),
-            async () => (await checkPaymentStatus(id)).status,
-            { attempts: 1 },
+      const readStatus = async () =>
+        (await checkPaymentStatus(paymentId)).status;
+      const outcome = isProration
+        ? await resolveProrationOutcome(
+            () => processProrationPayment(paymentId, impUid),
+            readStatus,
+          )
+        : await resolveConfirmOutcome(
+            () => completePayment(paymentId, impUid),
+            readStatus,
           );
-          if (outcome.status !== "SUCCEEDED") {
-            setErrorMessage(
-              outcome.status === "NOT_APPLIED"
-                ? outcome.message
-                : "결제 확정에 실패했습니다. 잠시 후 멤버십 상태를 확인해주세요.",
-            );
-            setConfirmState("error");
-            return;
-          }
-        }
-        setConfirmState("success");
-      } catch {
-        // 이미 확정된 결제(웹훅 선처리/재방문)면 성공으로 간주
-        try {
-          const status = await checkPaymentStatus(id);
-          if (status.status === "SUCCEEDED") {
-            setConfirmState("success");
-          } else {
-            setErrorMessage(
-              "결제 확정에 실패했습니다. 잠시 후 멤버십 상태를 확인해주세요.",
-            );
-            setConfirmState("error");
-          }
-        } catch {
-          setErrorMessage(
-            "결제 확정에 실패했습니다. 잠시 후 멤버십 상태를 확인해주세요.",
-          );
-          setConfirmState("error");
-        }
+      switch (outcome.status) {
+        case "SUCCEEDED":
+          setConfirmState({ status: "success" });
+          break;
+        case "NOT_APPLIED":
+          setConfirmState({
+            status: "problem",
+            title: isProration
+              ? "플랜에 반영되지 않은 결제입니다"
+              : "멤버십에 반영되지 않은 결제입니다",
+            message: outcome.message,
+            toManage: true,
+          });
+          break;
+        case "PENDING":
+          setConfirmState({
+            status: "problem",
+            title: "결제를 확인하는 중입니다",
+            message: isProration
+              ? PRORATION_PENDING_MESSAGE
+              : PAYMENT_PENDING_MESSAGE,
+            toManage: true,
+          });
+          break;
+        case "FAILED":
+          setConfirmState({
+            status: "problem",
+            title: "결제에 실패했습니다",
+            message: "결제가 완료되지 않았습니다.",
+            toManage: isProration,
+          });
       }
     })();
   }, [searchParams]);
 
-  if (confirmState === "confirming") {
+  if (confirmState.status === "confirming") {
     return (
       <div className={styles.container}>
         <main className={styles.main}>
@@ -103,19 +115,25 @@ function PaymentSuccessContent() {
     );
   }
 
-  if (confirmState === "error") {
+  if (confirmState.status === "problem") {
     return (
       <div className={styles.container}>
         <main className={styles.main}>
           <div className={styles.successCard}>
-            <h1 className={styles.title}>결제 확정에 문제가 발생했습니다</h1>
-            <p className={styles.message}>{errorMessage}</p>
+            <h1 className={styles.title}>{confirmState.title}</h1>
+            <p className={styles.message}>{confirmState.message}</p>
             <div className={styles.actions}>
               <button
-                onClick={() => router.push("/membership")}
+                onClick={() =>
+                  router.push(
+                    confirmState.toManage
+                      ? "/membership/manage"
+                      : "/membership",
+                  )
+                }
                 className={styles.primaryButton}
               >
-                멤버십 페이지로
+                {confirmState.toManage ? "멤버십 관리로" : "멤버십 페이지로"}
               </button>
               <button
                 onClick={() => router.push("/")}

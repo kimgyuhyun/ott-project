@@ -10,8 +10,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService;
@@ -20,7 +20,8 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestTemplate;
 
 /**
  * OAuth2UserService
@@ -36,25 +37,38 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Slf4j // Lombok 로깅 어노테이션 - log 객체 자동 생성
 @Service // Spring Bean으로 등록
-@RequiredArgsConstructor // final 필드에 대한 생성자 자동 생성
 public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAuth2UserService 를 상속받아 커스터마이징
 
     private final UserRepository userRepository; // 사용자 Repository 주입 (final 로 선언하여 생성자 주입)
     private final SocialAccountRepository socialAccountRepository; // 소셜 연동 리포지토리
+    private final TransactionTemplate transactionTemplate; // 회원 처리 부분만 트랜잭션으로 묶는다
     // 요청 처리 중 신규 사용자 생성 여부를 전달하기 위한 ThreadLocal 플래그
     private final ThreadLocal<Boolean> isNewUserFlag = new ThreadLocal<>();
+
+    public OAuth2UserService(
+            UserRepository userRepository,
+            SocialAccountRepository socialAccountRepository,
+            TransactionTemplate transactionTemplate,
+            @Qualifier("socialLoginRestTemplate") RestTemplate restTemplate) {
+        this.userRepository = userRepository;
+        this.socialAccountRepository = socialAccountRepository;
+        this.transactionTemplate = transactionTemplate;
+        setRestOperations(restTemplate); // 부모가 만드는 기본 RestTemplate 에는 응답 제한 시간이 없다
+    }
 
     /**
      * OAuth2 사용자 정보를 로드하고 처리하는 메서드
      * 소셜 로그인 제공자로부터 받은 사용자 정보를 처리하여
      * 애플리케이션에서 사용할 수 있는 형태로 변환
      *
+     * 이 메서드에는 트랜잭션을 걸지 않는다. 제공자의 응답을 기다리는 동안 DB 커넥션을 쥐게 되어,
+     * 제공자 하나가 멈추면 다른 화면까지 커넥션을 얻지 못한다.
+     *
      * @param userRequest OAuth2 사용자 요청 정보
      * @return 처리된 OAuth2User 객체
      * @throws OAuth2AuthenticationException OAuth2 인증 예외
      */
     @Override
-    @Transactional
     public OAuth2User loadUser(OAuth2UserRequest userRequest)
             throws OAuth2AuthenticationException { // OAuth2 인증 예외를 던질 수 있음
         try {
@@ -95,7 +109,8 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
             // 같은 이메일이라도 다른 소셜 로그인으로 가입한 경우를 구분하기 위해 인증 제공자도 함께 확인
             // 기본값
             isNewUserFlag.set(Boolean.FALSE);
-            User user = processOAuth2User(email, name, providerId, authProvider, emailVerified); // 사용자 정보 처리 메서드 호출
+            User user = transactionTemplate.execute(
+                    status -> processOAuth2User(email, name, providerId, authProvider, emailVerified));
 
             // OAuth2User 객체 생성 및 반환 (Spring Security에서 사용할 수 있는 형태로 반환)
             return createOAuth2User(oAuth2User, user); // OAuth2User 객체 생성 메서드 호출
@@ -295,6 +310,7 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
     /**
      * OAuth2 사용자 정보 처리 (연동된 사용자 조회 또는 신규 사용자 생성)
      * 같은 이메일의 계정이 이미 있으면 연결하지 않고 로그인을 거절한다(아래 2번 주석 참고)
+     * 트랜잭션은 loadUser 가 연다
      *
      * @param email 사용자 이메일
      * @param name 사용자 이름
@@ -304,7 +320,6 @@ public class OAuth2UserService extends DefaultOAuth2UserService { // DefaultOAut
      * @return 처리된 사용자 정보 (연동된 사용자 또는 신규 생성된 사용자)
      * @throws OAuth2AuthenticationException 같은 이메일의 계정이 이미 있을 때(email_already_registered)
      */
-    @Transactional
     public User processOAuth2User(
             String email, String name, String providerId, AuthProvider authProvider, boolean emailVerified) {
         // 1) (provider, providerId)로 연동 우선 조회

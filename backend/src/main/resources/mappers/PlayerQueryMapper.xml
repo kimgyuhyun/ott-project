@@ -27,6 +27,7 @@
                 ROW_NUMBER() OVER (PARTITION BY e.anime_id ORDER BY ep.updated_at DESC) AS rn
             FROM episode_progress ep
             JOIN episodes e ON e.id = ep.episode_id
+            JOIN anime a ON a.id = e.anime_id AND a.is_active = TRUE <!-- 숨긴 작품은 상세를 열 수 없으므로 뺀다 -->
             WHERE ep.user_id = #{userId}
             AND (ep.hidden_in_recent IS NULL OR ep.hidden_in_recent = false)
         ) t

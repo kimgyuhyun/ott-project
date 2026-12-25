@@ -58,7 +58,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # 어느 CI 실행의 digest 를 쓸지 먼저 정한다.
-      #   자동(workflow_run)   : 방금 끝난 그 실행.
+      #   자동(workflow_run)   : 방금 끝난 그 실행. 체크아웃은 그 순간의 main 최신 커밋이라, CI 가 도는 사이
+      #                          main 이 앞서가면 CI 를 통과한 커밋과 다르다. 그대로 배포하면 검사가 끝나지 않은
+      #                          설정이 나가거나 옛 이미지로 되돌아가므로 건너뛴다(뒤 스텝의 if: 가 deploy 출력을
+      #                          본다). 최신 커밋은 그 커밋의 CI 가 끝나면 배포된다.
       #   수동 + ci_run_id 지정: 그 실행. 과거 릴리스로 되돌릴 때의 경로라 커밋 일치를 요구하지 않는다.
       #   수동 + 미지정        : main 의 가장 최근 성공한 CI push 실행. 그 실행의 커밋이 지금
       #                          체크아웃된 HEAD 와 다르면 실패시킨다.
@@ -79,6 +82,15 @@ jobs:
 
           $runId = $env:EVENT_RUN_ID
           $expectedCommit = $env:EVENT_HEAD_SHA
+
+          if ($runId) {
+            $head = (git rev-parse HEAD).Trim()
+            if ($expectedCommit -ne $head) {
+              Write-Host "::warning title=Deploy skipped::CI passed for $expectedCommit but main is at $head - nothing was deployed, the CI run of that commit deploys it"
+              'deploy=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              exit 0
+            }
+          }
 
           if (-not $runId) {
             if ($env:INPUT_RUN_ID) {
@@ -108,10 +120,12 @@ jobs:
           if (-not $runId) { throw 'could not determine which CI run to take the image digests from' }
           "run_id=$runId"                   | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "expected_commit=$expectedCommit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          'deploy=true'                     | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       # merge-multiple 로 5개 아티팩트(backend/frontend/프록시 2개/migrate)를 ci-digests\ 한 폴더에 모은다.
       # proxies 는 matrix 잡이라 아티팩트 이름에 이미지명이 들어가 있다(ci.yml 참고).
       - name: Download the image digests published by that CI run
+        if: steps.cirun.outputs.deploy == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           run-id: ${{ steps.cirun.outputs.run_id }}
@@ -121,6 +135,7 @@ jobs:
           path: ci-digests
 
       - name: Deploy (ghcr digest-pinned + egress-locked secure stack)
+        if: steps.cirun.outputs.deploy == 'true'
         shell: powershell -ExecutionPolicy Bypass -File {0}
         env:
           EXPECTED_COMMIT: ${{ steps.cirun.outputs.expected_commit }}
@@ -322,8 +337,9 @@ jobs:
           # CD 는 ha 오버레이를 몰라서 --remove-orphans 로 ott-app-2 를 지워버리는 상태였음).
           # 스크립트 하나만 고치면 양쪽이 같이 바뀌도록 경로를 하나로 합친다.
           #
-          # 스크립트가 하는 일: 4파일 세트(yml+prod+netlock+ha)로 비백엔드부터 올리고,
+          # 스크립트가 하는 일: 4파일 세트(yml+prod+netlock+ha)로 백엔드·프론트를 뺀 서비스부터 올리고,
           # 백엔드는 ott-app → ott-app-2 순으로 하나씩, nginx 에서 먼저 뺀(drain) 뒤 교체하며 각각 헬스를 확인한다.
+          # 프론트는 두 백엔드가 모두 새 버전이 된 뒤에 바꾼다.
           # 동시 재생성은 실측 22초 장애(197요청 중 164건 502). drain 없는 순차 교체도 nginx fail_timeout 경합으로
           # 502 가 날 수 있었다(2026-10-09, 30 r/s 3회 중 1회 51건) — drain 후 0/0/0. docs/adr/0011
           Write-Host '=== DEPLOY (digest-pinned, egress-locked, rolling) ==='

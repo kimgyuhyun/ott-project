@@ -151,7 +151,7 @@ export default function EmailAuthForm({
           }
           setEmailChecked(true); // isDublicate가 false면 중복이 아니란 뜻이고 여기로옴
           // 이메일 중복 체크 완료란 뜻
-          setRegisterStep("verification"); // 회원가입단계를 이메일 인증 단계로 변경
+          await handleSendVerificationCode(); // 인증코드를 보내고, 성공했을 때만 이메일 인증 단계로 넘어간다
         } else if (registerStep === "verification") {
           // 만약 회원가입 단계가 verification 단계일 때 실행
           // 인증코드 검증
@@ -548,7 +548,7 @@ export default function EmailAuthForm({
               isLoading ||
               (mode === "register" &&
                 registerStep === "email" &&
-                !emailChecked) ||
+                (!emailChecked || !turnstileToken)) ||
               (mode === "register" &&
                 registerStep === "verification" &&
                 !verificationCode) ||
@@ -556,7 +556,7 @@ export default function EmailAuthForm({
             }
             // disabled는 비활성화를 뜻함 버튼은 렌더링되지만, disabled={true}일 때 클릭할 수 없음
             // isLoading이 ture 면 조건식이 true가 되고 disalbed가 true가 되서 버튼이 비활성화됨
-            // 회원가입 모드에 이메일 단계고 이메일 중복 확인이 안되어있으면 버튼이 비활성화됨
+            // 회원가입 모드에 이메일 단계고 이메일 중복 확인이나 사람 확인이 안되어있으면 버튼이 비활성화됨
             // 회원가입 모드에  이메일 인증단계고 인증코드가 빈 문자열이면 버튼이 비활성화됨
             className={styles.submitButton} // submitButton css 클래스 적용
           >

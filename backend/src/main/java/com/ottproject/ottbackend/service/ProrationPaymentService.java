@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ottproject.ottbackend.dto.PaymentSucceededEventDto;
 import com.ottproject.ottbackend.dto.ProrationPaymentRequestDto;
+import com.ottproject.ottbackend.dto.ProrationQuoteResponseDto;
 import com.ottproject.ottbackend.entity.IdempotencyKey;
 import com.ottproject.ottbackend.entity.MembershipPlan;
 import com.ottproject.ottbackend.entity.MembershipSubscription;
@@ -45,22 +46,23 @@ import org.springframework.web.server.ResponseStatusException;
  * - 차액 계산, 결제 세션 생성, 결제 완료 처리를 담당한다.
  *
  * 메서드 개요
+ * - quoteProration: 결제창을 열기 전에 보여 줄 차액 조회
  * - createProrationCheckout: 차액 결제 세션 생성
  * - completeProrationPayment: 차액 결제 완료 처리
  * - reconcilePending: 확정 요청이 오지 않은 차액 결제를 결제사 상태로 정리(대사)
  * - calculateProrationAmount: 차액 계산
  *
  * 이중 확정 방어 구조
- * - 확정 경로는 둘이다: 클라이언트 확정(completeProrationPayment) / 대사 배치(reconcilePending). 웹훅의 확정은
- *   새 구독을 만드는 일반 결제용이라 차액 결제를 건너뛴다.
+ * - 플랜을 올리는 확정 경로는 둘이다: 클라이언트 확정(completeProrationPayment) / 대사 배치(reconcilePending). 웹훅의
+ *   확정은 새 구독을 만드는 일반 결제용이라, 닫힌 뒤에 승인된 차액을 환불할 때만 차액 결제를 다룬다.
  * - 두 경로가 겹칠 수 있어 "PENDING 인가" 판정은 반드시 잠근 상태에서 해야 한다. 락 없이 읽고 분기하면 동시 요청
  *   둘 다 통과해 아웃박스가 2건 적재되고 영수증 메일이 2통 나간다.
  * - PaymentCommandService 의 확정 경로와 같은 3단계 구성이다:
  *   prepare(readOnly) → PG 재검증(트랜잭션 밖) → 락+재확인+확정(짧은 트랜잭션).
  * - 이미 처리된 결제에 클라이언트 확정이 오면(대사가 먼저 끝냄, 응답 유실 뒤 재요청) 다시 확정하지 않고 실제 결과를
  *   돌려준다. 낸 돈이 처리됐는데 화면에 실패로 보이지 않게 한다.
- * - 낸 차액을 구독에 반영할 수 없는 경우(서로 다른 결제로 두 번 냈거나, 결제창이 열린 동안 구독이 끝남)는 확정이
- *   가려내 그 결제를 전액 환불한다.
+ * - 낸 차액을 구독에 반영할 수 없는 경우(서로 다른 결제로 두 번 냈거나, 결제창이 열린 동안 구독이 끝났거나, 실패·취소로
+ *   닫힌 뒤에 승인됨)는 확정이 가려내 그 결제를 전액 환불한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -88,6 +90,16 @@ public class ProrationPaymentService {
     private long testAmount;
 
     private static final String CHECKOUT_PURPOSE = "payment.proration-checkout";
+
+    /**
+     * 차액 조회 — 결제창에 뜰 금액을 미리 보여 준다. 아무것도 바꾸지 않는다.
+     * - 세션 생성과 같은 계산(priceUpgrade)을 쓴다. 세션 생성이 거절할 상황이면 여기서도 같은 이유로 거절한다.
+     */
+    @Transactional(readOnly = true)
+    public ProrationQuoteResponseDto quoteProration(Long userId, String planCode) {
+        return new ProrationQuoteResponseDto(
+                priceUpgrade(userId, planCode, LocalDateTime.now()).chargeAmount());
+    }
 
     /**
      * 차액 결제 세션 생성
@@ -154,33 +166,9 @@ public class ProrationPaymentService {
             throw new DuplicateIdempotentRequestException(CHECKOUT_PURPOSE, key, e);
         }
 
-        // 현재 활성 구독 조회
-        LocalDateTime now = LocalDateTime.now();
-        MembershipSubscription currentSubscription = subscriptionRepository
-                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
-
-        // 대상 플랜 조회
-        MembershipPlan targetPlan = planRepository
-                .findByCode(request.getPlanCode())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "플랜이 존재하지 않습니다."));
-
-        // 업그레이드인지 확인
-        if (targetPlan.getPrice().getAmount()
-                <= currentSubscription.getMembershipPlan().getPrice().getAmount()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "업그레이드만 차액 결제가 가능합니다.");
-        }
-
-        // 차액 계산 (구독 조회에 쓴 기준 시각을 그대로 사용)
-        Integer prorationAmount = calculateProrationAmount(currentSubscription, targetPlan, now);
-
-        if (prorationAmount <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "차액이 없습니다.");
-        }
-
-        // 실제 청구 금액: 테스트 환경에서는 test-amount(예: 1원), 운영에서는 계산된 차액.
-        // 메인 결제와 동일한 금액 규칙을 써야 아임포트 재검증(verifyPaymentStatus)이 통과한다.
-        long chargeAmount = (testAmount > 0 ? testAmount : (long) prorationAmount);
+        UpgradePrice price = priceUpgrade(userId, request.getPlanCode(), LocalDateTime.now());
+        MembershipPlan targetPlan = price.targetPlan();
+        long chargeAmount = price.chargeAmount();
 
         // 결제 엔티티 생성
         // merchant_uid는 아임포트 정책상 최대 40자 → "proration_"(10) + 하이픈 제거 UUID 30자 = 40자로 고정한다.
@@ -196,7 +184,7 @@ public class ProrationPaymentService {
                 new com.ottproject.ottbackend.entity.Money(chargeAmount, "KRW"));
         payment.describeAs("플랜 업그레이드 차액 결제");
         payment.attachMetadata("{\"type\":\"proration\",\"currentPlanCode\":\""
-                + currentSubscription.getMembershipPlan().getCode()
+                + price.currentPlan().getCode()
                 + "\",\"targetPlanCode\":\""
                 + targetPlan.getCode() + "\"}");
 
@@ -217,9 +205,44 @@ public class ProrationPaymentService {
             throw new IllegalStateException("차액 결제 응답을 저장할 수 없습니다 - paymentId: " + payment.getId(), e);
         }
 
-        log.info("차액 결제 세션 생성 완료 - userId: {}, paymentId: {}, amount: {}", userId, payment.getId(), prorationAmount);
+        log.info("차액 결제 세션 생성 완료 - userId: {}, paymentId: {}, amount: {}", userId, payment.getId(), chargeAmount);
 
         return response;
+    }
+
+    /** 플랜을 올리는 데 낼 금액을 정한다. 금액 조회와 세션 생성이 함께 쓴다. 지금 올릴 수 없으면 이유를 담아 400 을 던진다. */
+    private UpgradePrice priceUpgrade(Long userId, String planCode, LocalDateTime now) {
+        // 현재 활성 구독 조회
+        MembershipSubscription currentSubscription = subscriptionRepository
+                .findActiveEffectiveByUser(userId, MembershipSubscriptionStatus.ACTIVE, now)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 구독이 없습니다."));
+
+        // 대상 플랜 조회
+        MembershipPlan targetPlan = planRepository
+                .findByCode(planCode)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "플랜이 존재하지 않습니다."));
+
+        // 업그레이드인지 확인
+        MembershipPlan currentPlan = currentSubscription.getMembershipPlan();
+        if (targetPlan.getPrice().getAmount() <= currentPlan.getPrice().getAmount()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "업그레이드만 차액 결제가 가능합니다.");
+        }
+
+        // 차액 계산 (구독 조회에 쓴 기준 시각을 그대로 사용)
+        Integer prorationAmount = calculateProrationAmount(currentSubscription, targetPlan, now);
+        if (prorationAmount <= 0) {
+            LocalDateTime endAt = currentSubscription.getEndAt();
+            boolean renewing = endAt != null && endAt.isBefore(now); // 종료 시각이 지났는데 유효하면 갱신 유예 중이다
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    renewing
+                            ? "정기결제를 처리하는 중이라 지금은 플랜을 올릴 수 없습니다. 결제가 끝난 뒤 다시 시도해주세요."
+                            : "남은 이용 기간이 하루가 되지 않아 결제할 차액이 없습니다.");
+        }
+
+        // 실제 청구 금액: 테스트 환경에서는 test-amount(예: 1원), 운영에서는 계산된 차액.
+        // 메인 결제와 동일한 금액 규칙을 써야 아임포트 재검증(verifyPaymentStatus)이 통과한다.
+        return new UpgradePrice(currentPlan, targetPlan, testAmount > 0 ? testAmount : prorationAmount);
     }
 
     /**
@@ -359,6 +382,7 @@ public class ProrationPaymentService {
     /**
      * 차액 결제 확정 1단계 — 소유자를 확인하고 재검증에 필요한 값을 뽑는다.
      * - 여기서 보는 상태는 빠른 경로일 뿐이다. 실제 중복 판정은 3단계가 락을 잡고 다시 한다.
+     * - 실패·취소로 닫힌 결제도 재검증까지 보낸다. 결제사가 뒤늦게 승인했으면 돌려줘야 한다.
      */
     @Transactional(readOnly = true)
     public ProrationCompletionTarget prepareProrationCompletion(Long userId, Long paymentId) {
@@ -373,7 +397,7 @@ public class ProrationPaymentService {
         }
 
         // 결제 상태 확인
-        if (payment.getStatus() != PaymentStatus.PENDING) {
+        if (payment.getStatus() != PaymentStatus.PENDING && !PaymentCommandService.isClosedUnpaid(payment)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이미 처리된 결제입니다.");
         }
 
@@ -393,6 +417,7 @@ public class ProrationPaymentService {
      * - 이미 대상 플랜 이상을 쓰고 있거나(탭 두 개에서 각각 결제) 유효한 구독이 없으면(결제창이 열린 동안 만료·해지)
      *   구독을 바꾸지 않고, 이 결제의 전액 환불 시도만 남긴 뒤 success=false 를 돌려준다. 돈은 결제창에서 이미
      *   빠져나갔으므로 예외로 끝내면 결제가 PENDING 으로 남고 돌려주지 못한다.
+     * - 실패·취소로 닫힌 결제도 같은 방법으로 환불한다. 닫힌 지 오래됐을 수 있어, 그사이 바뀐 구독에 맞는 차액인지 알 수 없다.
      */
     @Transactional
     public Map<String, Object> confirmProrationPayment(Long userId, Long paymentId, String impUid) {
@@ -401,13 +426,19 @@ public class ProrationPaymentService {
                 .findByIdForUpdate(paymentId) // 락을 잡고 최신 상태로 다시 읽는다
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "결제를 찾을 수 없습니다."));
 
-        if (payment.getStatus() != PaymentStatus.PENDING) { // 재검증 중에 다른 요청이 먼저 확정함
+        boolean closed = PaymentCommandService.isClosedUnpaid(payment);
+        if (payment.getStatus() != PaymentStatus.PENDING && !closed) { // 재검증 중에 다른 요청이 먼저 확정함
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이미 처리된 결제입니다.");
         }
 
         // 결제 성공 처리 (상태·결제시각·완료시각·외부 결제 ID 를 한 번에 확정)
         payment.applyGatewaySuccess(impUid, null, LocalDateTime.now());
         paymentRepository.save(payment);
+
+        if (closed) {
+            log.warn("닫힌 차액 결제가 뒤늦게 승인됨 - 전액 환불 예정, userId: {}, paymentId: {}", userId, paymentId);
+            return claimUnappliedRefund(paymentId, LocalDateTime.now(), "이미 종료된 결제라 방금 결제한 차액은 전액 환불됩니다.");
+        }
 
         // 플랜 변경 처리
         String metadata = payment.getMetadata();
@@ -462,7 +493,7 @@ public class ProrationPaymentService {
         } catch (Exception e) {
             // 아웃박스 적재는 결제 확정/플랜 변경과 원자적이어야 한다(영수증 메일 유실 방지). 실패 시 함께 롤백한다.
             log.error("차액 결제 아웃박스 이벤트 적재 실패 - paymentId: {}", payment.getId(), e);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패: " + e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "아웃박스 이벤트 적재 실패", e);
         }
 
         log.info("차액 결제 완료 처리 완료 - userId: {}, paymentId: {}, targetPlan: {}", userId, paymentId, targetPlanCode);
@@ -517,7 +548,7 @@ public class ProrationPaymentService {
         // 무기한 구독(endAt=null)은 남은 일수를 정의할 수 없어 차액을 계산하지 않는다.
         // findActiveEffectiveByUser 가 "s.endAt is null or s.endAt >= :now" 로 무기한 구독을 허용하므로
         // 이 값이 실제로 도달한다(가드가 없으면 ChronoUnit.DAYS.between(now, null) 에서 NPE → 500).
-        // 만료 케이스와 동일하게 0을 반환하면 호출부가 "차액이 없습니다"(400)로 정상 거절한다.
+        // 만료 케이스와 동일하게 0을 반환하면 호출부(priceUpgrade)가 400 으로 정상 거절한다.
         if (endAt == null) {
             return 0;
         }
@@ -581,6 +612,9 @@ public class ProrationPaymentService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 paymentService 입니다.");
         }
     }
+
+    /** 플랜을 올리는 데 낼 금액(chargeAmount 는 테스트 결제 금액이 적용된 실제 청구액) */
+    private record UpgradePrice(MembershipPlan currentPlan, MembershipPlan targetPlan, long chargeAmount) {}
 
     /**
      * 차액 결제 확정 대상 — 트랜잭션 밖에서 PG 재검증을 하기 위해 결제에서 뽑아둔 값들.

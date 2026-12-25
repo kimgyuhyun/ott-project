@@ -63,11 +63,9 @@ public class NotificationService {
             return;
         }
 
-        // 중복 알림 확인
+        // 중복 알림 확인. 회차를 비공개로 돌렸다 다시 공개해도 한 번만 알리도록 읽은 알림도 센다.
         String contentId = String.valueOf(episodeId);
-        if (notificationRepository.countDuplicateNotifications(
-                        userId, NotificationType.EPISODE_UPDATE.name(), contentId)
-                > 0) {
+        if (notificationRepository.countNotifications(userId, NotificationType.EPISODE_UPDATE.name(), contentId) > 0) {
             log.debug("사용자 {}에게 이미 에피소드 {} 업데이트 알림이 존재합니다.", userId, episodeId);
             return;
         }

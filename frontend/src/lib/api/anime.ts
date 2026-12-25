@@ -185,39 +185,7 @@ async function apiCall<T>(
   }
 }
 
-// 애니메이션 목록 조회 (홈페이지 메인)
-export async function getAnimeList(
-  page: number = 0,
-  size: number = 20,
-  sort: string = "id",
-): Promise<PagedResponse<AnimeListItem>> {
-  // import해서 사용할 수 있는 비동기 함수 getAnimeList 선언
-  // 파라미터로 page, size를 number 타입으로 받고 각각 기본값은 0, 20으로 세팅
-  // 파라미터 sort는 string 타입으로 받을 건데, 만약에 값이 안들어오면 'id'를 기본값으로 사용할거야라는뜻뜻
-  // getAnimeList(0, 20); / sort는 'id'로 설정됨
-  // getAnimeList(0, 20, 'popular'); // sort는 'popular'로 설정됨
-  // 타입스크립트는 인자에 기본값을 설정해둘수 있어서 편함
-  // 자바는 파라미터에 기본값을 설정할 수 없어서 메서드 오버로딩이나 빌더패턴을 사용해야함
-  // 오버로딩은 선택적 파라미터가 1~2개 정도이고 기본값이 명확할 때 / 파라미터 하나 안줘도 기본값으로 리턴해주고싶을때때
-  // 빌더 패턴은 선택적 파라미터가 많을 때(3개 이상) 조합이 다양할 때 사용함 / 값을 비워둬도 될 때때
-  // 빌더클래스에 보통 기본값이 필요하면 기본값을 명시해둠
-  // .builder()를 호출해서 사용할떄 값을 명시해서 사용하면 기본값이 있을 시 덮어쓰고 기본값이 없으면 그 값을 설정하는 방식임
-  // 자바에서 필드만 정의해두면 선택적 파라미터처럼 쓸수있음 null을 허용하기 떄문임
-  // TypeScript는 ?을 붙여야 선택적 파라미터를 사용할 수 있음 null 허용을 안하기 때문
-  return apiCall<PagedResponse<AnimeListItem>>(
-    `/anime?page=${page}&size=${size}&sort=${encodeURIComponent(sort)}`,
-  ) as Promise<PagedResponse<AnimeListItem>>;
-  // 파라미터로 받은 page, size, sort를 ${}에 넣어서 값을 문자열로 만들고 apiCall에 endpoint에 태워보냄
-  // apicAll에서 올바른 응답이 나오면 JSON.parse(text) 값이 return으로 오는데 이건 Javacscript 객체고
-  // 이걸 반환받은 뒤 바로 리턴해주는 형식임
-  // encodeURIComponent() 함수는 URL 인코딩 함수고 sort 값을 URL에서 안전하게 사용할 수 있도록 인코딩 해주는 역할
-  // URL에는 특수문자(&, =, ?, 공백 등)를 그대로 쓰면 문제가 생길 수 있어서임
-  // URL 경로 + 쿼리 파라미터라 아마 GET 요청
-  // GET 욫어에 필요한 데이터는 쿼리 파라미터로 전달하고
-  // ?key=value&key=value&key=value 형식으로 여러 파라미터를 문자열로 보내고 그런식
-}
-
-// 범용 목록 조회(필터/정렬/페이지) - 필터링 기능 유지, 응답 처리만 getAnimeList와 동일
+// 범용 목록 조회(필터/정렬/페이지)
 export async function listAnime(
   params: {
     // import해서 사용하는 비동기 함수
@@ -234,6 +202,8 @@ export async function listAnime(
     tagIds?: number[] | null; // tagIds는 선택적 속성(optinal)이고 number 타입 배열 또는 null 타입 (유니온 타입)
     minRating?: number | null; // minRating는 선택적 속성(optinal)이고 number 타입 또는 null 타입 (유니온 타입)
     year?: number | null; // year는 선택적 속성(optinal)이고 number 타입 또는 null 타입 (유니온 타입)
+    yearFrom?: number | null; // 방영 연도 하한(포함)
+    yearTo?: number | null; // 방영 연도 상한(포함)
     quarter?: number | null; // quarter는 선택적 속성(optinal)이고 number 타입 또는 null 타입 (유니온 타입)
     type?: string | null; // type는 선택적 속성(optinal)이고 string 타입 또는 null 타입 (유니온 타입)
     isDub?: boolean | null; // isDub는 선택적 속성(optinal)이고 boolean 타입 또는 null 타입 (유니온 타입)
@@ -307,6 +277,8 @@ export async function listAnime(
   // number 타입은 0도 유효한 값이라 조건에 포함을 시켜아해서 조건을 != null로 체크해서 0이 true가 될수있게해줌
   // String(params.year)는 params.year 값을 문자열로 변환해줘서
   // qp에 'year=2024' 키값쌍으로 저장됨
+  if (params.yearFrom != null) qp.append("yearFrom", String(params.yearFrom));
+  if (params.yearTo != null) qp.append("yearTo", String(params.yearTo));
   if (params.quarter != null) qp.append("quarter", String(params.quarter));
   // if (params.quarter != null)는 params.quarter가 null이 아닌지 체크함
   // (params.quarter)로 체크하면 truthy / falshy 체크를 하는데 여기서 0은 falsy로 체크되서 조건이 성립이안됨

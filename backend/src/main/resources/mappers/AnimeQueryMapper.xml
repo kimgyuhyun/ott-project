@@ -42,6 +42,8 @@
         <if test="status != null"> AND a.status = #{status} </if> <!-- 상태 필터: ONGOING/COMPLETED/UPCOMING/HIATUS 중 선택 -->
         <if test="minRating != null"> AND a.rating &gt;= #{minRating}</if>  <!-- 평점 하한: #{minRating} 이상 -->
         <if test="year != null"> AND a.year = #{year}</if> <!-- 방영 연도: 정확히 일치 -->
+        <if test="yearFrom != null"> AND a.year &gt;= #{yearFrom}</if> <!-- 방영 연도 하한 -->
+        <if test="yearTo != null"> AND a.year &lt;= #{yearTo}</if> <!-- 방영 연도 상한 -->
         <if test="quarter != null"> AND EXTRACT(QUARTER FROM a.release_date) = #{quarter}</if> <!-- 분기: 1-4 -->
         <if test="type != null and type.trim().length() &gt; 0"> AND a.type = #{type}</if> <!-- 출시 타입: TV/MOVIE/OVA 등 -->
         <if test="isDub != null"> AND a.is_dub = #{isDub}</if> <!-- 더빙 제공 여부: true/false 매칭 -->
@@ -256,6 +258,7 @@
         a.updated_at AS updatedAt <!-- DTO.updatedAt -->
         FROM anime a <!-- 통합 애니 테이블 -->
         WHERE a.id = #{aniId} <!-- 경로 파라미터 -->
+          AND a.is_active = TRUE <!-- 숨긴 작품 제외 -->
     </select>
 
     <!--
@@ -278,6 +281,8 @@
         e.updated_at AS updatedAt <!-- EpisodeDto.updatedAt-->
         FROM episodes e <!-- 에피소드 테이블 -->
         WHERE e.anime_id = #{aniId} <!-- aniId 기준 조회 -->
+          AND e.is_active = TRUE
+          AND e.is_released = TRUE <!-- 숨긴 회차와 아직 공개하지 않은 회차 제외 -->
         ORDER BY e.episode_number ASC <!-- 회수 오름차순-->
     </select>
 
@@ -508,6 +513,7 @@
             LEFT JOIN ani_favorites f ON f.ani_id = a.id AND f.user_id = #{currentUserId} <!-- 사용자 기준 찜 조인 -->
         </if>
         WHERE a.id = #{aniId} <!-- 대상 aniId -->
+          AND a.is_active = TRUE <!-- 숨긴 작품 제외 -->
     </select>
 
     <!-- 개인화 추천용 쿼리들 -->

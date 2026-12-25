@@ -29,6 +29,8 @@ public interface AnimeQueryMapper { // 목록 상세/연관 조회 정의
             @Param("tagIds") List<Long> tagIds, // 태그 OR 필터
             @Param("minRating") Double minRating, // 최소 평점
             @Param("year") Integer year, // 방영 연도
+            @Param("yearFrom") Integer yearFrom, // 방영 연도 하한
+            @Param("yearTo") Integer yearTo, // 방영 연도 상한
             @Param("quarter") Integer quarter, // 분기 (1-4)
             @Param("type") String type, // 출시 타입(TV/MOVIE/OVA/SPECIAL/WEB 등)
             @Param("isDub") Boolean isDub, // 더빙 여부
@@ -51,6 +53,8 @@ public interface AnimeQueryMapper { // 목록 상세/연관 조회 정의
             @Param("tagIds") List<Long> tagIds, // 태그 OR 필터
             @Param("minRating") Double minRating,
             @Param("year") Integer year,
+            @Param("yearFrom") Integer yearFrom,
+            @Param("yearTo") Integer yearTo,
             @Param("quarter") Integer quarter,
             @Param("type") String type,
             @Param("isDub") Boolean isDub,

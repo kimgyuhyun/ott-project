@@ -7,6 +7,7 @@ import com.ottproject.ottbackend.dto.UserResponseDto;
 import com.ottproject.ottbackend.enums.AuthEventType;
 import com.ottproject.ottbackend.enums.AuthProvider;
 import com.ottproject.ottbackend.enums.UserRole;
+import com.ottproject.ottbackend.security.SessionAuthenticationFilter;
 import com.ottproject.ottbackend.security.SessionEventListener;
 import com.ottproject.ottbackend.security.UserSessionRegistry;
 import com.ottproject.ottbackend.service.AuthEventService;
@@ -52,6 +53,7 @@ import org.springframework.web.server.ResponseStatusException;
  * - GET /api/auth/health: 헬스체크
  * - POST /api/auth/login: 로그인(세션)
  * - POST /api/auth/logout: 로그아웃(세션 무효화)
+ * - POST /api/auth/logout-all: 모든 기기에서 로그아웃(세션 사용자)
  * - POST /api/auth/send-verification-code: 인증 코드 발송
  * - POST /api/auth/verify-code: 인증 코드 검증
  * - DELETE /api/auth/withdraw: 회원탈퇴(세션 사용자)
@@ -79,13 +81,25 @@ public class EmailAuthController {
     private final SecurityContextRepository securityContextRepository =
             new HttpSessionSecurityContextRepository(); // 로그인 성공 시 SecurityContext 를 세션에 저장
 
+    /** 이 세션에서 인증코드를 확인한 이메일(정규화한 값)을 담는 세션 속성 */
+    private static final String VERIFIED_EMAIL_ATTRIBUTE = "verifiedEmail";
+
     @Operation(summary = "회원가입", description = "이메일/비밀번호/프로필 정보로 신규 계정을 생성합니다.")
     @ApiResponse(
             responseCode = "200",
             description = "성공",
             content = @Content(schema = @Schema(implementation = UserResponseDto.class))) // Swagger 문서에 표시할 내용들
     @PostMapping("/register") // POST 요청을 처리하는 엔드포인트 /api/auth/register
-    public ResponseEntity<UserResponseDto> register(@Valid @RequestBody AuthRegisterRequestDto requestDto) {
+    public ResponseEntity<UserResponseDto> register(
+            @Valid @RequestBody AuthRegisterRequestDto requestDto, HttpServletRequest request) {
+        // 인증코드를 확인한 브라우저만 그 이메일로 가입한다. 인증 완료 티켓은 이메일로만 저장돼
+        // 누가 인증했는지 구분하지 못한다.
+        HttpSession session = request.getSession(false);
+        if (session == null
+                || !VerificationEmailService.normalize(requestDto.getEmail())
+                        .equals(session.getAttribute(VERIFIED_EMAIL_ATTRIBUTE))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다.");
+        }
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // userResponseDto를 타입 매게변수로 넘기면 register 메서드는 ResponseEntity<UserResponseDto) 타입만 반환가능
         // @Valid는 입력 데이터 유효성 검증 에너테이션임 스프링이 검증을 수행해줌
@@ -93,6 +107,7 @@ public class EmailAuthController {
         // 파라미터에 넣어주는 표시임
         // requestDto 파라미터에 위에 설명한 2개의 에너테이션을 부여하고 AuthRegisterRequestDto 타입을 지정해줌
         UserResponseDto responseDto = emailAuthService.register(requestDto);
+        session.removeAttribute(VERIFIED_EMAIL_ATTRIBUTE); // 인증 하나로 한 번만 가입한다
         // emailService에 register 메서드를 호출해서 요청 본문의 JSON을 AuthRegisterReuqest 객체로 변환한걸 인자로 태워보냄
         // 그러면 서비스에서 db까지 접근해서 회원가입 처리 후 UserResponseDto를 반환하고 그 값은 responseDto에 저장됨
         return ResponseEntity.ok(responseDto); // UserResponseDto 객체를 응답 본문에 담아서 보냄
@@ -171,11 +186,7 @@ public class EmailAuthController {
 
         // 로그인 시도 전 잠금 확인: 실패 횟수가 임계치를 넘어 잠긴 계정이면 즉시 거부(무차별 대입 방어)
         if (loginAttemptService.isBlocked(requestDto.getEmail())) {
-            throw accountLocked(
-                    requestDto.getEmail(),
-                    clientIp,
-                    userAgent,
-                    request.getSession().getId());
+            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, currentSessionIdOrNull(request));
         }
 
         // Turnstile(사람 확인): 직전 로그인 실패가 임계치 이상이면 토큰 검증을 요구한다.
@@ -189,11 +200,7 @@ public class EmailAuthController {
         // 비밀번호를 비교하기 전에 시도를 센다. 위의 잠금 확인은 읽기만 해서, 동시에 들어온 요청을 모두 통과시킨다.
         // 사람 확인 뒤에 세야 봇이 토큰 없이 요청만 보내 남의 계정을 잠그지 못한다.
         if (!loginAttemptService.tryAcquireAttempt(requestDto.getEmail())) {
-            throw accountLocked(
-                    requestDto.getEmail(),
-                    clientIp,
-                    userAgent,
-                    request.getSession().getId());
+            throw accountLocked(requestDto.getEmail(), clientIp, userAgent, currentSessionIdOrNull(request));
         }
 
         UserResponseDto responseDto;
@@ -209,7 +216,7 @@ public class EmailAuthController {
                     requestDto.getEmail(),
                     clientIp,
                     userAgent,
-                    request.getSession().getId(),
+                    currentSessionIdOrNull(request),
                     ex.getMessage());
             throw ex;
         }
@@ -221,6 +228,8 @@ public class EmailAuthController {
         HttpSession session = request.getSession();
         request.changeSessionId();
         session.setAttribute("userEmail", requestDto.getEmail());
+        // 로그인 시각: 이 시각부터 24시간이 지나면 SessionAuthenticationFilter 가 세션을 끝낸다
+        session.setAttribute(SessionAuthenticationFilter.LOGIN_AT_ATTRIBUTE, System.currentTimeMillis());
         // 이후 요청에서 사용자 조회를 생략하기 위해 식별자와 권한을 세션에 함께 보관한다.
         // role 은 enum 이 아니라 name() 문자열로 저장한다(세션이 Redis 에 직렬화되어 저장되므로).
         session.setAttribute("userId", responseDto.getId());
@@ -273,6 +282,12 @@ public class EmailAuthController {
         return new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "로그인 시도가 너무 많아 일시적으로 잠겼습니다. 잠시 후 다시 시도해주세요.");
     }
 
+    /** 실패한 로그인 때문에 빈 세션을 만들지 않는다. 세션이 없으면 감사 로그의 세션 번호는 비워 둔다. */
+    private static String currentSessionIdOrNull(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        return session == null ? null : session.getId();
+    }
+
     /**
      * 로그인 성공 시점의 인증 정보를 SecurityContext 에 담아 세션에 저장한다.
      * - Spring Security 6 에서는 SecurityContextHolder 에 set 하는 것만으로는 저장되지 않고,
@@ -320,6 +335,20 @@ public class EmailAuthController {
         // 응답 본문에는 "로그아웃되었습니다." 문자열이 들어있고 전송됨
     }
 
+    @Operation(summary = "모든 기기에서 로그아웃", description = "현재 사용자의 모든 세션을 끝냅니다.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "성공"),
+        @ApiResponse(responseCode = "401", description = "로그인 필요")
+    })
+    @PostMapping("/logout-all")
+    public ResponseEntity<String> logoutAll(HttpSession session, HttpServletRequest request) {
+        Long userId = securityUtil.requireCurrentUserId(session);
+        // 다른 기기를 먼저 끊는다. 실패하면 예외로 빠져 지금 세션이 남으므로 다시 시도할 수 있다.
+        userSessionRegistry.revokeOthersOrThrow(userId, session.getId());
+        logout(session, request);
+        return ResponseEntity.ok("모든 기기에서 로그아웃되었습니다.");
+    }
+
     @Operation(summary = "이메일 인증코드 발송", description = "입력 이메일로 인증코드 전송")
     @ApiResponse(responseCode = "200", description = "발송됨") // Swagger 문서에 표시할 내용들
     @PostMapping("/send-verification-code") // POST 요청을 처리하는 엔드포인트 /api/auth/send-verification-code
@@ -359,7 +388,8 @@ public class EmailAuthController {
     @PostMapping("/verify-code") // POST 요청을 처리하는 엔드포인트 /api/auth/verify-code
     public ResponseEntity<String> verifyCode(
             @Parameter(description = "이메일") @RequestParam String email,
-            @Parameter(description = "인증코드") @RequestParam String code) {
+            @Parameter(description = "인증코드") @RequestParam String code,
+            HttpServletRequest request) {
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 verifyCode 메서드는 ResponseEntity<String) 타입만 반환가능
         // @Parameter는 Swaager 설명용임
@@ -372,6 +402,11 @@ public class EmailAuthController {
         // verifyCode 메서드는 email을 키로 사용해 해당 사용자의 인증 코드를 찾아 비교하고 true /false를 반환함
         // 그 값을 isVerified 변수에 할당함 아까 JVM 힙 메모리 영역에 저장해놨던던 코드를 찾아서 반환하는거임
         if (isVerified) { // 만약 isVerifield가 true면 실행행
+            HttpSession session = request.getSession();
+            request.changeSessionId(); // 인증 전에 알려진 세션 번호로는 가입할 수 없게 한다
+            session.setAttribute(VERIFIED_EMAIL_ATTRIBUTE, VerificationEmailService.normalize(email));
+            // 로그인한 세션이면 바뀐 번호를 세션 목록에 다시 넣는다. 빠지면 다른 기기에서 끊을 수 없다
+            userSessionRegistry.register(securityUtil.getCurrentUserIdOrNull(session), session.getId());
             return ResponseEntity.ok("이메일 인증이 완료되었습니다.");
         } else { // 만약 isVerifield가 false면 실행행
             return ResponseEntity.badRequest().body("인증 코드가 올바르지 않습니다.");
@@ -384,12 +419,13 @@ public class EmailAuthController {
         @ApiResponse(responseCode = "400", description = "로그인 필요") // Swagger 문서에 표시할 내용들
     })
     @DeleteMapping("/withdraw") // DELETE 요청을 처리하는 엔드포인트 /api/auth/withdraw
-    public ResponseEntity<String> withdraw(HttpSession session, HttpServletRequest request) {
+    public ResponseEntity<String> withdraw(HttpServletRequest request) {
+        HttpSession session = request.getSession(false); // 비로그인이면 세션을 만들지 않는다
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 withdraw 메서드는 ResponseEntity<String) 타입만 반환가능
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
         // 스프링이 자동으로 세션을 찾아서 주입해줌 그게 session 파라미터에 할당됨
-        String userEmail = (String) session.getAttribute("userEmail");
+        String userEmail = session == null ? null : (String) session.getAttribute("userEmail");
         // 로그인시 setAttribute 메서드로 저장할때 Object 타입으로 자동 업캐스팅됨 왜냐하면 value를 Object 타입으로 받기 떄문임
         // 그걸 꺼내서 사용하려면 명시적 다운캐스팅을 해야하고 string으로 다운캐스팅하고 userEmail 변수에 할당한것것
         if (userEmail == null) { // 만약 userEmail이 null이면 실행
@@ -433,7 +469,10 @@ public class EmailAuthController {
     })
     @PutMapping("/settings/change-password") // PUT 요청을 처리하는 엔드포인트 /api/auth/settings/change-password
     public ResponseEntity<String> changePassword(
-            HttpSession session, @Valid @RequestBody ChangePasswordRequestDto requestDto, BindingResult bindingResult) {
+            HttpServletRequest request,
+            @Valid @RequestBody ChangePasswordRequestDto requestDto,
+            BindingResult bindingResult) {
+        HttpSession session = request.getSession(false); // 비로그인이면 세션을 만들지 않는다
         // ResponseEntity는 HTTP 응답을 감싸는 객체임 이 객체는 제네릭타입으로 선언되어있고
         // String을 타입 매게변수로 넘기면 changePassword 메서드는 ResponseEntity<String) 타입만 반환가능
         // HttpSession은 세션 데이터 저장/조회를함 프론트에서 credentials: 'include' 옵션으로 쿠키를 보내면
@@ -441,7 +480,7 @@ public class EmailAuthController {
         // @RequestBody는 요청 본문(request body)을 받는 어노테이션이고 요청 본문의 JSON을 ChangePasswordRequestDto 객체로 변환해서
         // 파라미터에 넣어주는 표시임
         // requestDto 파라미터에 위에 설명한 2개의 에너테이션을 부여하고 ChangePasswordRequestDto 타입을 지정해줌
-        String userEmail = (String) session.getAttribute("userEmail");
+        String userEmail = session == null ? null : (String) session.getAttribute("userEmail");
         // 로그인되어있는 세션에서 이메일을 조회해서 userEmail 변수에 할당한것
         if (userEmail == null) { // 만약 userEmail이 null이면 실행
             return ResponseEntity.badRequest().body("로그인이 필요합니다.");

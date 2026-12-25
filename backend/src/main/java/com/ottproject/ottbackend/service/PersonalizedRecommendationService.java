@@ -97,6 +97,8 @@ public class PersonalizedRecommendationService {
                 topTags, // tagIds
                 null, // minRating
                 null, // year
+                null, // yearFrom
+                null, // yearTo
                 null, // quarter
                 null, // type
                 null, // isDub
@@ -288,6 +290,8 @@ public class PersonalizedRecommendationService {
                     null, // tagIds
                     null, // minRating
                     null, // year
+                    null, // yearFrom
+                    null, // yearTo
                     null, // quarter
                     null, // type
                     null, // isDub

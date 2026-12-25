@@ -134,7 +134,9 @@ public class SecurityConfig {
                     }
                 }) // 환경 변수/시스템 프로퍼티(APP_SECURITY_CSRF_ENABLED)로 전환
                 .authorizeHttpRequests(
-                        auth -> auth.requestMatchers("/api/auth/**")
+                        auth -> auth.requestMatchers("/api/auth/logout-all")
+                                .authenticated() // 끊을 세션의 주인을 알아야 하므로 인증 필요
+                                .requestMatchers("/api/auth/**")
                                 .permitAll() // 모든 인증 관련 경로 허용
                                 .requestMatchers("/oauth2/**")
                                 .permitAll() // OAuth2 관련 경로 허용 (소셜 로그인)

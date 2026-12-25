@@ -5,10 +5,14 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.ottproject.ottbackend.dto.EpisodeDto;
+import com.ottproject.ottbackend.entity.Anime;
+import com.ottproject.ottbackend.entity.EntityTestFixtures;
 import com.ottproject.ottbackend.mybatis.EpisodeMapper;
+import com.ottproject.ottbackend.repository.AnimeRepository;
 import com.ottproject.ottbackend.util.HlsSignedUrlUtil;
 import java.net.URI;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -25,6 +29,9 @@ class PlaybackAuthServiceTest {
 
     @Mock
     private MembershipEligibilityService membership;
+
+    @Mock
+    private AnimeRepository animes;
 
     @InjectMocks
     private PlaybackAuthService playback;
@@ -75,6 +82,17 @@ class PlaybackAuthServiceTest {
     void 고정_서명_벡터가_Worker와_일치한다() {
         assertThat(HlsSignedUrlUtil.generateSignature("/show/master.m3u8", 1767229200L, "test-only-hls-key"))
                 .isEqualTo("K19xVhfPtTQ-2k5BlPTeUgMfiC8zOs83a2lr6cVQXZw");
+    }
+
+    @Test
+    void 숨긴_작품의_회차는_무료_화여도_재생할_수_없다() {
+        given(episodes.findEpisodeById(1L))
+                .willReturn(EpisodeDto.builder().episodeNumber(1).animeId(7L).build());
+        Anime hidden = EntityTestFixtures.emptyAnime();
+        hidden.setIsActive(false);
+        given(animes.findByIdWithoutLock(7L)).willReturn(Optional.of(hidden));
+
+        assertThat(playback.canStream(1L, 1L)).isFalse();
     }
 
     @Test

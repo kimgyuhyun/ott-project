@@ -15,6 +15,11 @@ export type ConfirmOutcome =
   | { status: "SUCCEEDED" | "FAILED" | "PENDING" }
   | { status: "NOT_APPLIED"; message: string };
 
+export const PAYMENT_PENDING_MESSAGE =
+  "결제 확인이 늦어지고 있습니다. 확인되면 멤버십이 자동으로 시작되니 다시 결제하지 마세요. 10분이 지나도 시작되지 않으면 고객센터로 문의해 주세요.";
+export const PRORATION_PENDING_MESSAGE =
+  "결제 확인이 늦어지고 있습니다. 확인되면 플랜이 자동으로 올라가니 다시 결제하지 마세요. 10분이 지나도 올라가지 않으면 고객센터로 문의해 주세요.";
+
 /**
  * @param confirm 확정 API 호출. 이미 확정된 결제에 다시 불러도 같은 결과를 준다.
  * @param readStatus 서버의 결제 상태 조회(PENDING/SUCCEEDED/FAILED/CANCELED/REFUNDED)
@@ -53,6 +58,60 @@ export async function resolveConfirmOutcome(
       }
       if (["FAILED", "CANCELED", "REFUNDED"].includes(status)) {
         return { status: "FAILED" };
+      }
+    } catch {
+      // 상태 조회 실패는 판정 근거가 아니다. 다음 시도로 넘어간다.
+    }
+    if (i < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+  return { status: "PENDING" };
+}
+
+/**
+ * 차액 결제가 플랜에 반영됐는지 판정한다.
+ * - 일반 결제와 달리 결제 상태 SUCCEEDED 가 플랜 변경을 뜻하지 않는다. 반영하지 못해 환불할 차액도 환불이 끝날
+ *   때까지 SUCCEEDED 다. 그래서 결과는 확정 API 의 응답으로만 정하고, 상태는 다시 물어볼 때를 아는 데만 쓴다.
+ * @param confirm 차액 확정 API 호출. success=false 는 플랜에 반영하지 않고 전액 환불한다는 뜻이다.
+ *   이미 처리된 결제에 다시 불러도 실제 결과를 준다.
+ * @param readStatus 서버의 결제 상태 조회
+ */
+export async function resolveProrationOutcome(
+  confirm: () => Promise<{ success: boolean; errorMessage?: string }>,
+  readStatus: () => Promise<string>,
+  { attempts = 5, intervalMs = 2000 } = {},
+): Promise<ConfirmOutcome> {
+  let rejected = false;
+  const tryConfirm = async (): Promise<ConfirmOutcome | null> => {
+    try {
+      const { success, errorMessage } = await confirm();
+      if (success) return { status: "SUCCEEDED" };
+      return {
+        status: "NOT_APPLIED",
+        message:
+          errorMessage ||
+          "이번 차액은 플랜에 반영되지 않았습니다. 결제 금액은 전액 환불됩니다.",
+      };
+    } catch (err) {
+      const code = getErrorStatus(err);
+      rejected = code !== undefined && code < 500;
+      return null;
+    }
+  };
+
+  const confirmed = await tryConfirm();
+  if (confirmed) return confirmed;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const status = await readStatus();
+      if (status !== "PENDING") {
+        const settled = await tryConfirm();
+        if (settled) return settled;
+        // 응답을 못 받은 것이면 뒤늦게 승인돼 환불하는 결제일 수 있어 실패로 정하지 않고 다시 묻는다.
+        if (rejected && ["FAILED", "CANCELED", "REFUNDED"].includes(status)) {
+          return { status: "FAILED" };
+        }
       }
     } catch {
       // 상태 조회 실패는 판정 근거가 아니다. 다음 시도로 넘어간다.

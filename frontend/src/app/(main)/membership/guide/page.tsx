@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/lib/AuthContext";
 import { useMembershipData } from "@/hooks/useMembershipData";
 import { getPlanBenefits, resumeMembership } from "@/lib/api/membership";
 import PlanChangeModal from "@/components/membership/PlanChangeModal";
@@ -18,6 +19,7 @@ export default function MembershipGuidePage() {
     error,
     reloadUserMembership,
   } = useMembershipData();
+  const { isAuthenticated } = useAuth();
 
   // 확장된 플랜 (화살표로 접었다 펼쳤다)
   const [expandedPlans, setExpandedPlans] = useState<string[]>([]);
@@ -103,6 +105,10 @@ export default function MembershipGuidePage() {
 
   const nextPaymentText = useMemo(() => {
     if (!userMembership?.nextBillingAt) return null;
+    // 이미 끝난 멤버십에는 다가올 결제일도 만료일도 없다
+    if (!userMembership.autoRenew && userMembership.status !== "ACTIVE") {
+      return null;
+    }
     try {
       const d = new Date(userMembership.nextBillingAt);
       const y = d.getFullYear();
@@ -150,17 +156,6 @@ export default function MembershipGuidePage() {
       `${benefits.quality} 화질 지원`,
       "TV 앱 지원",
     ];
-  };
-
-  // 차액 계산 (간단한 예시)
-  const calculateProrationAmount = (
-    currentPlan: { monthlyPrice: number } | null,
-    targetPlan: { monthlyPrice: number } | null,
-  ) => {
-    if (!currentPlan || !targetPlan) return 0;
-    const priceDifference = targetPlan.monthlyPrice - currentPlan.monthlyPrice;
-    // 남은 기간에 대한 차액 계산 (간단히 월 가격의 50%로 가정)
-    return Math.floor(priceDifference * 0.5);
   };
 
   // 멤버십 변경 처리
@@ -272,7 +267,7 @@ export default function MembershipGuidePage() {
       </div>
 
       <div className={styles.summaryCardFooter}>
-        {nextPaymentText && (
+        {userMembership?.planCode && (
           <div className={styles.paymentDateContainer}>
             <div className={styles.paymentDateRow}>
               <span className={styles.paymentDate}>{nextPaymentText}</span>
@@ -283,18 +278,19 @@ export default function MembershipGuidePage() {
                 내 멤버십 관리 &gt;
               </Link>
             </div>
-            {userMembership && !userMembership.autoRenew && (
-              <>
-                <div className={styles.paymentDateDivider}></div>
-                <button
-                  className={styles.restartButton}
-                  onClick={handleResumeMembership}
-                  disabled={isResuming}
-                >
-                  {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
-                </button>
-              </>
-            )}
+            {userMembership.status === "ACTIVE" &&
+              !userMembership.autoRenew && (
+                <>
+                  <div className={styles.paymentDateDivider}></div>
+                  <button
+                    className={styles.restartButton}
+                    onClick={handleResumeMembership}
+                    disabled={isResuming}
+                  >
+                    {isResuming ? "처리 중..." : "멤버십 다시 시작하기"}
+                  </button>
+                </>
+              )}
           </div>
         )}
       </div>
@@ -393,7 +389,7 @@ export default function MembershipGuidePage() {
           {/* 요약 카드 or 로그인 유도 */}
           {!isLoading && userMembership && !isRefundedAndCancelled ? (
             summaryCard
-          ) : !isLoading && !isRefundedAndCancelled ? (
+          ) : !isLoading && !isAuthenticated ? (
             <div className={styles.loginCard}>
               <p className={styles.loginCardText}>
                 로그인 후 멤버십 상태를 확인할 수 있습니다.
@@ -578,11 +574,6 @@ export default function MembershipGuidePage() {
                   있습니다.
                 </p>
                 <p>
-                  • 결제 당일을 제외하고는 결제 수단은 언제든지 변경할 수
-                  있으며, 변경된 결제 수단은 다음 정기 결제일부터 적용됩니다.
-                  (단, 휴대폰 결제로는 변경이 불가합니다.)
-                </p>
-                <p>
                   • 인앱 결제 또는 외부 제휴처를 통해 구독한 멤버십을 보유한
                   경우, 라프텔 웹 결제로 즉시 변경은 불가하며 기존 멤버십을
                   해지한 뒤 이용 기간이 종료된 후 새로운 멤버십으로 변경할 수
@@ -752,15 +743,12 @@ export default function MembershipGuidePage() {
       />
 
       {/* 차액 결제 모달 - 업그레이드 시 표시 */}
-      {showProrationPaymentModal && selectedPlan && planForUser && (
+      {selectedPlan && (
         <ProrationPaymentModal
           isOpen={showProrationPaymentModal}
           onClose={() => setShowProrationPaymentModal(false)}
           planInfo={{
             name: `${translatePlanName(selectedPlan.name)} 업그레이드`,
-            price: calculateProrationAmount(planForUser, {
-              monthlyPrice: selectedPlan.monthlyPrice || selectedPlan.price,
-            }).toLocaleString(),
             features: getPlanFeatures(selectedPlan),
             code: selectedPlan.code || "",
           }}
