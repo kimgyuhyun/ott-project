@@ -13,22 +13,22 @@
     "e2e:ui": "playwright test --ui"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.107.1",
-    "hls.js": "^1.7.4",
-    "next": "15.5.29",
+    "@tanstack/react-query": "^5.108.8",
+    "hls.js": "^1.7.5",
+    "next": "15.5.31",
     "react": "^18",
     "react-dom": "^18",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "eslint": "^9",
-    "eslint-config-next": "15.5.29",
-    "prettier": "^3.10.1",
+    "eslint-config-next": "15.5.31",
+    "prettier": "^3.10.3",
     "typescript": "^5"
   },
   "overrides": {
