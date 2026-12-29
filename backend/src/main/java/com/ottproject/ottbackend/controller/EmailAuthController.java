@@ -71,6 +71,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/auth") // 모든 엔드포인트의 기본 경로를 /api/auth로 설정함 예: /register -> /api/auth/register
 @RequiredArgsConstructor // final 필드만 생성자 파라미터로 받는 생성자를 자동 생성함
 public class EmailAuthController {
+    private static final int MAX_EMAIL_LENGTH = 254; // 메일 주소의 최대 길이(RFC 5321)
+
     private final EmailAuthService emailAuthService; // 인증 관련 비즈니스 로직 (회원가입,로그인 등) 주입
     private final VerificationEmailService verificationEmailService; // 이메일 인증 코드 발송/검증 주입
     private final AuthEventService authEventService; // 인증 이벤트(로그인/로그아웃 등) 감사 로그 기록 주입
@@ -362,7 +364,8 @@ public class EmailAuthController {
         // 스프링이 HTTP 요청에 URL에서 쿼리 파라미터를 추출해서 email 파라미터에 넣어줌
         // 이메일 형식 검증: 형식이 깨진 값이 메일 발송까지 가면 주소 파싱 예외로 500(INTERNAL_ERROR)이 난다.
         // 여기서 미리 걸러 400 + 명확한 메시지로 응답한다.
-        if (email == null || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+        // 길이를 먼저 본다. 이 정규식은 입력이 길어지면 걸리는 시간이 길이의 제곱으로 늘어난다.
+        if (email == null || email.length() > MAX_EMAIL_LENGTH || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이메일 형식이 올바르지 않습니다.");
         }
         // Turnstile(사람 확인): 인증코드 발송은 비로그인 공개 엔드포인트 + 실제 메일 발송을 유발(남용 시 메일 폭탄/평판 하락)

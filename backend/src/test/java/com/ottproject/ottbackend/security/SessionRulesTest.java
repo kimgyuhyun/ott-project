@@ -549,6 +549,17 @@ class SessionRulesTest {
         assertThat(next.getContentAsString(StandardCharsets.UTF_8)).contains("검색어");
     }
 
+    @ParameterizedTest(name = "[{index}] HTTPS={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("HTTPS 요청에 발급하는 번호 쿠키만 HTTPS 전용으로 표시한다")
+    void marksAnonIdCookieSecureOnHttps(boolean https) throws Exception {
+        MockHttpServletResponse response =
+                mvc.perform(addRecentSearch().secure(https)).andReturn().getResponse();
+
+        assertThat(response.getCookie("anonId")).as("새로 발급한 번호").isNotNull();
+        assertThat(response.getCookie("anonId").getSecure()).isEqualTo(https);
+    }
+
     // ===== 도우미 =====
 
     private static MockHttpServletRequestBuilder call(String endpoint) {

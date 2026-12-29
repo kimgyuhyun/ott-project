@@ -159,6 +159,7 @@ public class SearchController {
         cookie.setPath("/");
         cookie.setMaxAge(365 * 24 * 60 * 60); // 365일
         cookie.setHttpOnly(false); // 프론트에서 접근 가능
+        cookie.setSecure(request.isSecure()); // 로컬 개발은 HTTP 라 요청을 따른다
         response.addCookie(cookie);
 
         return anonId;
