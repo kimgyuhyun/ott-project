@@ -46,7 +46,9 @@ Wall time is machine-specific, so measure yours rather than trusting a number he
 another. Measure with `--rerun` - without it Gradle reports UP-TO-DATE and skips the tests
 entirely, and `touch` will not invalidate them either since the check is content-hashed.
 `TIMEOUT_MS` in the mirror is 300s; if a warm run gets close to it, raise it rather than
-letting the mirror time out, because a timeout passes silently.
+letting the mirror time out, because a timeout passes silently. Keep the hook's `timeout`
+in `settings.json` above `TIMEOUT_MS`: if Claude Code kills the script first, its lock file
+stays behind and the mirror skips every run until that lock is 10 minutes old.
 
 ## Registering it on a new machine
 
