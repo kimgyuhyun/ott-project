@@ -12,11 +12,9 @@ the header comment in the script for why. Deploys must go through `deploy-rollin
 
 `format-on-edit.js` (fixer, PostToolUse) formats what Claude just edited, so the
 formatters never have anything left to complain about: `./gradlew spotlessApply` for
-`.java` under `backend/src`, and the local prettier for anything under `frontend/`. It
-exists because spotless uses `ratchetFrom 'origin/main'`: on a push straight to main the
-CI checkout *is* `origin/main`, nothing differs, and the CI gate checks zero files. Local
-is the only place that gate holds. Prettier has no such hole - the frontend half is there
-to keep the two sides symmetric and to stop a red CI over whitespace. The hook blocks
+`.java` under `backend/src`, and the local prettier for anything under `frontend/`. CI
+checks every file with both formatters anyway, so this is a convenience rather than a
+gate: it stops a red CI over whitespace. The hook blocks
 nothing; it exits 2 only to tell Claude the file on disk changed, since editing a stale
 copy would fail.
 
@@ -38,7 +36,7 @@ compile. Every infrastructure problem - no `JAVA_HOME`, no Docker, a timeout, an
 instance already running - passes silently, because a mirror that blocks on its own
 plumbing gets switched off.
 
-`testFast` is every test except the 13 Testcontainers-backed classes, which carry
+`testFast` is every test except the Testcontainers-backed classes, which carry
 `@Tag("testcontainers")`, the difference being one PostgreSQL container per class. The
 `test` task and CI still run all of them. Tag any new Testcontainers test the same way, or
 it lands in the fast set and drags it up.

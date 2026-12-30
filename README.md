@@ -99,7 +99,7 @@
   게이트별 통과 기준은 [배포 가이드](docs/deployment.md)
 - **CodeQL** 보안 분석이 PR 과 main 에서 따로 돈다. 병합 필수 검사는 아니고, 나온 경고는 고치거나 사유를 적어 닫는다
 - **로컬 자동 검사** — CI 까지 가기 전에 PC 에서 먼저 거른다
-  - 커밋할 때: 시크릿이 섞였는지, 커밋 메시지 형식이 맞는지 검사한다
+  - 커밋할 때: 시크릿이 섞였는지, 커밋 메시지 형식이 맞는지 검사한다([켜는 방법](docs/setup.md))
   - AI 코딩 도구(Claude Code)가 작업할 때: 네트워크 차단 설정 없이 컨테이너를 띄우는 명령을 막는다
     (2026-06 사고의 재발 방지). 고친 파일은 자동으로 정렬하고, 작업이 끝나면 빠른 백엔드 테스트와
     프론트엔드 타입 검사를 돌린다 — [훅 설명](.claude/hooks/README.md)
@@ -389,7 +389,7 @@ ott-project/
   - 인증 흐름 · 댓글/리뷰/별점 · 마이페이지/알림 · 결제/멤버십 관리 UI
   - 검색/필터/정렬 · 주간 편성 · 작품 상세/모달 UX
 - **인프라**
-  - nginx 리버스 프록시, Cloudflare Worker 엣지(HLS HMAC-SHA256 서명 검증), Docker Compose, GHCR(Docker Hub 에서 이전), GitHub Actions CD
+  - nginx 리버스 프록시, Cloudflare Worker 엣지(HLS HMAC-SHA256 서명 검증), Docker Compose, GHCR(Docker Hub 에서 이전), GitHub Actions CI/CD
   - CI 품질 게이트(시크릿 스캔 · 마이그레이션 검증 · 테스트 실행 판정 · 계층 규칙 · 정적 분석 · 이미지 취약점 스캔)와 무중단 배포 스크립트
   - 환경변수/비밀키 관리(SOPS+age 암호화 `.env.enc` 단일 소스, CD가 `AGE_KEY`로 복호화), 루프백 바인딩 보안 하드닝
   - 아웃바운드 통제(백엔드를 egress 망에서 분리 → squid 목적지 허용목록 + SMTP SOCKS5 프록시, 배포마다 인스턴스별 6가지 불변식 검증)
