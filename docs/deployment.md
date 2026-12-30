@@ -114,6 +114,7 @@ CI 는 push 직후 각 이미지의 레지스트리 digest 를 캡처해 `image-
 | 마이그레이션 검증 | 운영 DB 에서 처음 터지는 Flyway | 빈 PostgreSQL 15(운영과 같은 메이저)에 전량 적용 후 `flywayValidate` |
 | 빌드 도구 무결성 | Gradle wrapper JAR 교체(공급망) | 배포 해시와 일치 |
 | 테스트 실행 건수 | "빌드 성공"이 테스트 실행을 보장하지 않는 문제 | 결과 XML 의 실행 건수가 하한 이상 + Testcontainers 필수 클래스가 전부 실행됨 |
+| 계층 규칙 (ArchUnit) | Controller 의 DB·엔티티 직접 접근, 하위 계층의 상위 계층 의존, 새 엔티티의 public setter | `ArchitectureRulesTest` 통과. 기존 엔티티의 setter 는 `backend/src/test/resources/archunit` 목록으로 허용하고 새로 늘어나는 것만 막는다 |
 | 정적 분석 (SpotBugs) | 보안 결함, 그리고 나머지 지적의 증가 | 보안 범주 0건 + 총 지적이 베이스라인 이하 |
 | 이미지 취약점 (Trivy) | 수정 가능한 CRITICAL | 이미지 5개(backend·frontend·프록시 2개·migrate) 각각 무탐지. push **앞**에서 돌아 불량 이미지는 GHCR 에 올라가지 않는다 |
 | 액션 고정 | 서드파티 액션의 태그 이동 | 모든 `uses:` 가 커밋 SHA |
