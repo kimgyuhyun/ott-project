@@ -79,7 +79,7 @@
 ![Docker Hub](https://img.shields.io/badge/Docker%20Hub-previous-lightgrey?style=flat-square&logo=docker)
 ![GHCR](https://img.shields.io/badge/GHCR-private%20registry-181717?style=flat-square&logo=github)
 ![Nginx](https://img.shields.io/badge/Nginx-reverse%20proxy-green?style=flat-square&logo=nginx)
-![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CD-black?style=flat-square&logo=github-actions)
+![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CI%2FCD-black?style=flat-square&logo=github-actions)
 
 - **nginx** 리버스 프록시(HTTPS), **Docker Compose** 단일 호스트 구성
 - **GitHub Actions** → **GHCR**(비공개 레지스트리) 이미지 빌드/푸시 후 서버 배포 — 커밋 SHA 태깅.
@@ -89,7 +89,7 @@
   **2026-06 크립토재킹 사고**의 재발 방지 조치다 — [사고 회고](docs/incident-2026-06.md)
 - **CI 품질 게이트** — main 으로 가는 모든 커밋이 통과해야 하는 검사를 파이프라인에 고정했다.
   시크릿 스캔(히스토리 전량) · 빈 DB 에 Flyway 전량 적용+검증 · 빌드 도구(Gradle wrapper) 무결성 검증 ·
-  테스트 *실행 건수* 판정 · SpotBugs 보안 범주 차단 · 이미지 취약점 스캔. 쓰는 액션은 전부 커밋 SHA 로
+  테스트 *실행 건수* 판정 · 계층 규칙 테스트(ArchUnit) · SpotBugs 보안 범주 차단 · 이미지 취약점 스캔. 쓰는 액션은 전부 커밋 SHA 로
   고정하고, 워크플로 기본 토큰 권한은 읽기로 두고 필요한 잡에서만 올린다
 - 게이트 설계의 핵심은 **차단과 경고를 나눈 것**이다. 스타일·성능 지적까지 차단하면 코드 변경 없이
   파이프라인이 멈추고 결국 게이트를 꺼버리게 되므로, 보안 범주만 차단하고 나머지는 총량을 동결해
@@ -97,6 +97,12 @@
   CVE 로 무한 실패하지 않도록). "빌드 성공 = 테스트가 실행됐다" 도 성립하지 않으므로 결과 XML 의
   실행 건수로 따로 판정하고, 리포트가 없거나 분석 대상이 0개면 통과가 아니라 실패로 본다 —
   게이트별 통과 기준은 [배포 가이드](docs/deployment.md)
+- **CodeQL** 보안 분석이 PR 과 main 에서 따로 돈다. 병합 필수 검사는 아니고, 나온 경고는 고치거나 사유를 적어 닫는다
+- **로컬 자동 검사** — CI 까지 가기 전에 PC 에서 먼저 거른다
+  - 커밋할 때: 시크릿이 섞였는지, 커밋 메시지 형식이 맞는지 검사한다
+  - AI 코딩 도구(Claude Code)가 작업할 때: 네트워크 차단 설정 없이 컨테이너를 띄우는 명령을 막는다
+    (2026-06 사고의 재발 방지). 고친 파일은 자동으로 정렬하고, 작업이 끝나면 빠른 백엔드 테스트와
+    프론트엔드 타입 검사를 돌린다 — [훅 설명](.claude/hooks/README.md)
 - 보안 하드닝: 앱/프론트/브로커는 **루프백 전용 바인딩**, 외부 진입점은 nginx(80/443)뿐,
   앱 컨테이너 **루트 파일시스템 읽기 전용**, 백엔드 아웃바운드는 **허용목록 프록시 경유**(아래 [핵심 설계 8번](#8-아웃바운드-통제-목적지-허용목록-프록시))
 - **Prometheus + Grafana + Loki** 관측성 (별도 오버레이 — 아래 [성능과 관측성](#성능과-관측성) 참고)
@@ -384,7 +390,7 @@ ott-project/
   - 검색/필터/정렬 · 주간 편성 · 작품 상세/모달 UX
 - **인프라**
   - nginx 리버스 프록시, Cloudflare Worker 엣지(HLS HMAC-SHA256 서명 검증), Docker Compose, GHCR(Docker Hub 에서 이전), GitHub Actions CD
-  - CI 품질 게이트(시크릿 스캔 · 마이그레이션 검증 · 테스트 실행 판정 · 정적 분석 · 이미지 취약점 스캔)와 무중단 배포 스크립트
+  - CI 품질 게이트(시크릿 스캔 · 마이그레이션 검증 · 테스트 실행 판정 · 계층 규칙 · 정적 분석 · 이미지 취약점 스캔)와 무중단 배포 스크립트
   - 환경변수/비밀키 관리(SOPS+age 암호화 `.env.enc` 단일 소스, CD가 `AGE_KEY`로 복호화), 루프백 바인딩 보안 하드닝
   - 아웃바운드 통제(백엔드를 egress 망에서 분리 → squid 목적지 허용목록 + SMTP SOCKS5 프록시, 배포마다 인스턴스별 6가지 불변식 검증)
   - Prometheus + Grafana + Loki 관측성(인스턴스별 메트릭 · loki4j 로그 push, 별도 오버레이)
