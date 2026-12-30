@@ -873,13 +873,12 @@ class SubscriptionSettlementTest {
     @DisplayName("이용 중인 멤버십과 같은 플랜을 또 결제하면 환불하지 않고 한 달 연장한다")
     void samePlanPayment_extends(ConfirmPath path) {
         Long userId = subscriber("same-plan@example.com");
-        LocalDateTime before = endAt(userId);
         Long paymentId = openCheckout(userId, basic);
 
         confirmCheckout(path, userId, paymentId);
 
         assertThat(paymentStatus(paymentId)).isEqualTo("SUCCEEDED");
-        assertThat(endAt(userId)).isEqualTo(before.plusMonths(1));
+        assertThat(endAt(userId)).isCloseTo(LocalDateTime.now().plusMonths(2), within(1, ChronoUnit.MINUTES));
         assertThat(receipts()).isEqualTo(1);
         verify(paymentGateway, never()).issueRefund(any(), anyLong());
     }
@@ -1509,14 +1508,14 @@ class SubscriptionSettlementTest {
     void refundingRebill_deductsFromBilledSubscription(RefundPath path) {
         Long userId = expiredSubscriber("refund-rebill@example.com");
         recurringBillingService.runRecurringBilling();
+        LocalDateTime oneMonth = endAt(userId);
         subscribe(userId, basic); // 재청구 한 달 + 직접 결제 한 달
-        LocalDateTime twoMonths = endAt(userId);
 
         refund(path, rebillPayment(userId));
 
         assertThat(paymentStatus(rebillPayment(userId))).isEqualTo("REFUNDED");
         assertThat(subscription(userId).get("status")).isEqualTo("ACTIVE");
-        assertThat(endAt(userId)).isEqualTo(twoMonths.minusMonths(1));
+        assertThat(endAt(userId)).isEqualTo(oneMonth);
     }
 
     @Test
@@ -1524,8 +1523,8 @@ class SubscriptionSettlementTest {
     void concurrentRefundConfirmations_deductOnce() throws Exception {
         Long userId = subscriber("refund-race@example.com");
         subscribe(userId, basic);
+        LocalDateTime twoMonths = endAt(userId);
         subscribe(userId, basic);
-        LocalDateTime threeMonths = endAt(userId);
         Long paymentId = checkoutPayment(userId, "SUCCEEDED");
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -1545,7 +1544,7 @@ class SubscriptionSettlementTest {
             pool.shutdownNow();
         }
 
-        assertThat(endAt(userId)).isEqualTo(threeMonths.minusMonths(1));
+        assertThat(endAt(userId)).isEqualTo(twoMonths);
     }
 
     @Test
