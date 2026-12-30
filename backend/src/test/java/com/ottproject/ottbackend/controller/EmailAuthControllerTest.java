@@ -24,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -160,6 +162,13 @@ class EmailAuthControllerTest {
         String slowInput = "!@" + "!.".repeat(50_000) + "@";
 
         assertTimeoutPreemptively(Duration.ofSeconds(2), () -> assertRejectedAsMalformed(slowInput));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a@b..com", "a@.b.com", "a@b.com."})
+    @DisplayName("도메인의 점 위치가 잘못된 주소는 메일 발송까지 가지 않고 400 으로 거부한다")
+    void rejectsMisplacedDotsInDomain(String email) {
+        assertRejectedAsMalformed(email);
     }
 
     // ===== 로그인 시도 제한 =====

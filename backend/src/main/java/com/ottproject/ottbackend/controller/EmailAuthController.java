@@ -364,8 +364,11 @@ public class EmailAuthController {
         // 스프링이 HTTP 요청에 URL에서 쿼리 파라미터를 추출해서 email 파라미터에 넣어줌
         // 이메일 형식 검증: 형식이 깨진 값이 메일 발송까지 가면 주소 파싱 예외로 500(INTERNAL_ERROR)이 난다.
         // 여기서 미리 걸러 400 + 명확한 메시지로 응답한다.
-        // 길이를 먼저 본다. 이 정규식은 입력이 길어지면 걸리는 시간이 길이의 제곱으로 늘어난다.
-        if (email == null || email.length() > MAX_EMAIL_LENGTH || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+        // 길이를 먼저 본다. 반복 그룹은 되풀이마다 스택을 써서, 아주 긴 입력은 StackOverflowError 가 난다.
+        // 도메인 조각에서 점을 뺀 것은 점을 나누는 방법을 하나로 만들어 긴 입력에서 느려지지 않게 하기 위해서다.
+        if (email == null
+                || email.length() > MAX_EMAIL_LENGTH
+                || !email.matches("^[^@\\s]+@[^@\\s.]+(\\.[^@\\s.]+)+$")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "이메일 형식이 올바르지 않습니다.");
         }
         // Turnstile(사람 확인): 인증코드 발송은 비로그인 공개 엔드포인트 + 실제 메일 발송을 유발(남용 시 메일 폭탄/평판 하락)
