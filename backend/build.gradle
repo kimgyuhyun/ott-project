@@ -279,7 +279,7 @@ spotbugsTest {
 test {
 	useJUnitPlatform()
 	// Gradle 기본값(512MB)으로는 모자란다. 스프링 테스트 컨텍스트가 캐시에 쌓여 전량 실행의 old 영역이
-	// 474~507MB 까지 찼고(실측 3회), 넘치면 실패로 끝나지 않고 멈춘다.
+	// 474~507MB 까지 찼고 한도를 올리자 531MB 를 썼다(실측). 넘치면 실패로 끝나지 않고 멈춘다.
 	maxHeapSize = '1g'
 	testLogging {
 		events "passed", "skipped", "failed" // 실행 결과를 로그로 남겨 CI 에서 확인 가능하게

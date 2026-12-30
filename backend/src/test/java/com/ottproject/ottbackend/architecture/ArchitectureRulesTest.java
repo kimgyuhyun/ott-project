@@ -116,6 +116,7 @@ class ArchitectureRulesTest {
     /**
      * 엔티티를 받아 ResponseEntity<?> 나 Object 로 바로 돌려주는 코드를 잡는다.
      * 호출한 메서드의 반환 타입은 의존으로 세지 않아 dependOnClassesThat 만으로는 통과한다.
+     * 선언된 반환 타입만 보므로, 반환값을 쓰지 않아도 실패하고 Object 나 DTO 필드에 담긴 엔티티는 놓친다.
      */
     private static ArchCondition<JavaClass> callMethodsReturningEntities() {
         return new ArchCondition<>("call methods returning entities") {
