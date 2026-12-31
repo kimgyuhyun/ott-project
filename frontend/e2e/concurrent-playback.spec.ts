@@ -22,12 +22,16 @@ test("같은 계정의 별도 세션은 한도를 공유하고 반납 후 재생
     const b = await second.newPage();
     await login(a);
     await login(b);
-    const forged = await a.request.get("/api/episodes/1/stream-url", {
-      headers: { Origin: "https://evil.example" },
-    });
-    expect(forged.status()).toBe(403);
+    for (const method of ["GET", "POST"]) {
+      const forged = await a.request.fetch("/api/episodes/1/stream-url", {
+        method,
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(forged.status()).toBe(403);
+    }
     const initial = await openEpisode(a, 1);
     expect(initial.status()).toBe(200);
+    expect(initial.request().method()).toBe("POST");
     const id = new URL(initial.url()).searchParams.get("playbackId");
     expect(id).toBeTruthy();
 

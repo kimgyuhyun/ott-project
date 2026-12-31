@@ -24,7 +24,7 @@ PLATFORM 0절의 항목이다. 규칙이 이 값에 따라 갈리므로 비워�
 |---|---|
 | 앱 인스턴스 수 | 2 (`docker-compose.ha.yml` 의 ott-app·ott-app-2, `deploy-rolling.ps1` 이 하나씩 교체). DB 커넥션 상한 = Hikari 20 × 2 = 40 |
 | 프론트엔드 형태 | SSR 컨테이너, 같은 호스트 (Next.js standalone `node server.js`, `default` 망에만 붙고 nginx 가 3000 으로 프록시) |
-| 사이트 경계 | 공용 무료 도메인 (`laputa.kozow.com`, 프론트와 API 가 같은 오리진). SameSite 를 방어로 세지 않고 `OriginValidationFilter` 의 출처 검증을 반드시 둔다 |
+| 사이트 경계 | 공용 무료 도메인 (`laputa.kozow.com`, 프론트와 API 가 같은 오리진). `kozow.com` 은 Public Suffix List 에 있어 이웃 서브도메인은 cross-site 다. SameSite=Lax 가 기본 방어이고, 브라우저 구현과 공개 목록에 기대지 않도록 `OriginValidationFilter` 의 출처 검증을 반드시 둔다 |
 | 인증 방식 | 서버 세션 + 세션 쿠키 (Spring Session Redis, JSESSIONID `Secure; HttpOnly; SameSite=Lax`). 이메일·비밀번호 로그인과 소셜(Google·Kakao·Naver). CSRF 토큰은 기본 꺼짐, `OriginValidationFilter` 로 출처 검증 |
 | 결제 형태 | 정기(빌링키 `customer_uid`, 아임포트 V1 `api.iamport.kr`), 웹훅 수신 `/api/payments/webhook` |
 | Runner 위치 | CD 는 프로덕션 호스트와 같은 머신 (Windows, Docker Desktop, `cd.yml` self-hosted 가 `AGE_KEY` 로 `.env` 복호화). CI 빌드·스캔·push 는 GitHub 호스팅 |

@@ -120,8 +120,9 @@ fail-closed라 로그인·회원가입까지 막힌다 — 프록시는 가용�
 
 ## 애플리케이션
 
-- **CSRF**: 토큰 방식 대신 Origin 검증 필터(`OriginValidationFilter`)를 쓴다. 공용 도메인을
-  쓰는 환경이라 SameSite 쿠키만으로는 보호가 약해지기 때문. 문제 시 끌 수 있는 설정을 둔다
+- **CSRF**: 세션 쿠키의 `SameSite=Lax`가 기본 방어이고, 토큰 대신 Origin 검증 필터
+  (`OriginValidationFilter`)를 추가 방어로 둔다. SameSite 판정은 브라우저 구현과 공개 목록(Public Suffix
+  List)에 달려 있고, Lax는 최상위 이동 GET에는 쿠키를 보내기 때문. 문제 시 끌 수 있는 설정을 둔다
 - **봇 방어**: 로그인 반복 실패 이후와 인증코드 발송에 Cloudflare Turnstile 검증
   (`TurnstileVerifier`). 정상 사용자는 대부분 마주치지 않는 위치에만 건다
 - **로그인 시도 제한**: 이메일 기준 15분에 5회까지만 비밀번호를 비교한다(`LoginAttemptService`). 횟수는

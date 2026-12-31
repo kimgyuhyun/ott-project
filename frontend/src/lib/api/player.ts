@@ -151,6 +151,7 @@ export async function getEpisodeStreamUrl(
   return apiCall<StreamUrlResponse>(
     `/api/episodes/${episodeId}/stream-url?playbackId=${getPlaybackId()}`,
     {
+      method: "POST",
       signal,
       cache: "no-store",
     },

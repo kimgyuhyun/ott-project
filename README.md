@@ -255,10 +255,10 @@ com.ottproject.ottbackend
 > ※ *브라우저가 리다이렉트로 가는 주소(OAuth 동의 화면 등)와 이미지 CDN은 허용목록에 없습니다. 백엔드가 그쪽으로 소켓을 열지 않기 때문입니다. `image.tmdb.org`가 실제로 거부되는 것까지 확인했습니다.*
 
 ### 9. CSRF 방어를 토큰이 아니라 오리진 검증으로
-표준 CSRF 토큰 대신 **서버가 요청 출처를 직접 확인**하는 방식을 택했습니다. 배포 환경 때문입니다.
+`SameSite=Lax` 쿠키를 기본 방어로 두고, 표준 CSRF 토큰 대신 **서버가 요청 출처를 직접 확인**하는 방식을 추가 방어로 택했습니다.
 
-- 이 서비스는 **공용 동적 DNS**(`laputa.kozow.com`) 위에 있습니다. 브라우저는 same-site를 **등록 도메인**(`kozow.com`) 단위로 판단하므로, 남이 받은 `evil.kozow.com`도 same-site로 잡힙니다. `SameSite=Lax`만으로는 **이웃 서브도메인발 위조 요청**에 세션 쿠키가 샙니다.
-- 그래서 상태 변경 요청(GET·HEAD·OPTIONS·TRACE 제외)의 `Origin`, 없으면 `Referer`가 우리 도메인인지 필터에서 확인합니다. 무상태라 토큰 발급·회전·저장이 필요 없습니다.
+- 이 서비스는 **공용 동적 DNS**(`laputa.kozow.com`) 위에 있어 `evil.kozow.com` 같은 이웃 서브도메인을 남이 받을 수 있습니다. `kozow.com`은 [Public Suffix List](https://publicsuffix.org/list/)에 있으므로, 이 목록을 반영한 브라우저는 둘을 cross-site로 봅니다. 그래서 `SameSite=Lax`가 **이웃 서브도메인발 위조 POST**에 세션 쿠키를 보내지 않습니다(Chrome 159에서 확인).
+- 다만 이 판정은 브라우저 구현과 공개 목록에 달려 있고, `Lax`는 페이지를 이동시키는 GET에는 쿠키를 보냅니다. 여기에 기대지 않도록 상태 변경 요청(GET·HEAD·OPTIONS·TRACE 제외)과 시청 자리와 유료 재생 기록을 갱신하는 스트림 URL 요청(GET·HEAD 포함)의 `Origin`, 없으면 `Referer`가 우리 도메인인지 필터에서 확인합니다. 무상태라 토큰 발급·회전·저장이 필요 없습니다.
 - 둘 다 없으면 **거부**(403)합니다. 브라우저는 상태 변경 요청에 `Origin`을 붙이므로 정상 사용자는 막히지 않고, 헤더를 뺀 요청은 출처를 확인할 수 없어 통과시킬 근거가 없습니다. 출처 헤더를 보내지 않는 결제 웹훅 경로만 검사에서 뺍니다.
 - 기본 켜짐이되 **킬 스위치**(`APP_SECURITY_ORIGIN_CHECK_ENABLED`)를 둬서, 오탐으로 서비스가 막히면 재배포 없이 끌 수 있게 했습니다.
 
@@ -355,7 +355,7 @@ ott-project/
 | `GET`  | `/api/anime` · `/api/anime/{aniId}` | 작품 목록(필터/정렬) · 상세 |
 | `GET`  | `/api/anime/recommended` | 개인화 추천(로그인) / 인기작(비로그인) |
 | `GET`  | `/api/anime/popular` · `/api/anime/trending-24h` · `/api/anime/weekly/{day}` | 인기작 · 24h 트렌드 · 주간 편성 |
-| `GET`  | `/api/episodes/{id}/stream-url?playbackId=` | 재생 권한 및 동시 시청 자리 확인 후 서명 스트림 URL 발급 |
+| `POST` | `/api/episodes/{id}/stream-url?playbackId=` | 재생 권한 및 동시 시청 자리 확인 후 서명 스트림 URL 발급 |
 | `POST` | `/api/playback/heartbeat` | 동시 시청 자리 갱신 또는 재확보 |
 | `POST` | `/api/playback/release` | 자기 로그인 세션의 동시 시청 자리 반납 |
 | `GET`  | `/api/player/episodes/{id}/subtitles` · `/skips` · `/users/me/settings` | 자막 · OP/ED 스킵 · 재생 설정 |

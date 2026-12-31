@@ -15,14 +15,15 @@ import org.springframework.web.filter.OncePerRequestFilter;
 /**
  * OriginValidationFilter — CSRF 방어(오리진 검증 방식)
  *
- * 세션 쿠키의 SameSite=Lax 위에 한 겹 더 얹는 서버측 방어.
+ * 기본 방어는 세션 쿠키의 SameSite=Lax 이고, 이 필터는 그 위에 얹는 서버측 추가 방어다.
  *
  * 배경(이 방식을 고른 이유):
- * - 이 서비스는 공용 동적 DNS(laputa.kozow.com) 위에 있다. 브라우저는 same-site 를
- *   등록 도메인(kozow.com) 단위로 판단하므로, 남의 evil.kozow.com 도 same-site 로 잡힌다.
- *   그래서 SameSite=Lax 만으론 이웃 서브도메인발 위조 요청에 세션 쿠키가 샐 수 있다.
- * - 상태변경 요청의 출처(Origin, 없으면 Referer)가 우리 도메인인지 서버가 직접 확인하면
- *   그 구멍을 정확히 막는다. 표준 CSRF 토큰보다 무상태·저결합이라 유지보수도 가볍다.
+ * - 이 서비스는 공용 동적 DNS(laputa.kozow.com) 위에 있다. kozow.com 은 Public Suffix List 에
+ *   있으므로, 이 목록을 반영한 브라우저는 남의 evil.kozow.com 을 cross-site 로 보고
+ *   위조 POST 에 세션 쿠키를 보내지 않는다.
+ * - 다만 이 판정은 브라우저 구현과 공개 목록에 달려 있고, Lax 는 최상위 이동 GET 에는 쿠키를 보낸다.
+ *   그래서 요청의 출처(Origin, 없으면 Referer)가 우리 도메인인지 서버가 직접 확인한다.
+ *   표준 CSRF 토큰보다 무상태·저결합이라 유지보수도 가볍다.
  *
  * 오작동 방지 원칙:
  * - 안전 메서드(GET/HEAD/OPTIONS/TRACE)는 검사하지 않는다. 다만 스트림 URL의 GET/HEAD는 시청 자리를 갱신하므로 검사한다.

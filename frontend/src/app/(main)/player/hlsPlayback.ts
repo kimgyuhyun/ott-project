@@ -131,7 +131,7 @@ export function attachHls(
 
       async function issue() {
         attempts++;
-        // GET 최대 2회 × 10초 + 두 번째 시도 전 1초 대기.
+        // POST 최대 2회 × 10초 + 두 번째 시도 전 1초 대기.
         const request = new AbortController();
         const abort = () => request.abort();
         signal.addEventListener("abort", abort);

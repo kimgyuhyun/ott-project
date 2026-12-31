@@ -10,6 +10,7 @@ const player = "/player?episodeId=4&animeId=1";
 async function setup(page: Page, scenario = "") {
   const state = {
     issues: 0,
+    issueMethods: [] as string[],
     rejected: 0,
     saved: [] as number[],
     now: start,
@@ -44,6 +45,7 @@ async function setup(page: Page, scenario = "") {
     }
     if (path.endsWith("/stream-url")) {
       state.issues++;
+      state.issueMethods.push(route.request().method());
       if (state.deny)
         return route.fulfill({
           status: state.deny,
@@ -181,6 +183,7 @@ for (const paused of [false, true]) {
 
     await expect.poll(() => state.rejected).toBeGreaterThan(0);
     await expect.poll(() => state.issues, { timeout: 4000 }).toBe(2);
+    expect(state.issueMethods).toEqual(["POST", "POST"]);
     await expect
       .poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState))
       .toBeGreaterThanOrEqual(3);
