@@ -258,7 +258,7 @@ com.ottproject.ottbackend
 `SameSite=Lax` 쿠키를 기본 방어로 두고, 표준 CSRF 토큰 대신 **서버가 요청 출처를 직접 확인**하는 방식을 추가 방어로 택했습니다.
 
 - 이 서비스는 **공용 동적 DNS**(`laputa.kozow.com`) 위에 있어 `evil.kozow.com` 같은 이웃 서브도메인을 남이 받을 수 있습니다. `kozow.com`은 [Public Suffix List](https://publicsuffix.org/list/)에 있으므로, 이 목록을 반영한 브라우저는 둘을 cross-site로 봅니다. 그래서 `SameSite=Lax`가 **이웃 서브도메인발 위조 POST**에 세션 쿠키를 보내지 않습니다(Chrome 159에서 확인).
-- 다만 이 판정은 브라우저 구현과 공개 목록에 달려 있고, `Lax`는 페이지를 이동시키는 GET에는 쿠키를 보냅니다. 여기에 기대지 않도록 상태 변경 요청(GET·HEAD·OPTIONS·TRACE 제외)과 시청 자리와 유료 재생 기록을 갱신하는 스트림 URL 요청(GET·HEAD 포함)의 `Origin`, 없으면 `Referer`가 우리 도메인인지 필터에서 확인합니다. 무상태라 토큰 발급·회전·저장이 필요 없습니다.
+- 다만 이 판정은 브라우저 구현과 공개 목록에 달려 있고, `Lax`는 페이지를 이동시키는 GET에는 쿠키를 보냅니다. 여기에 기대지 않도록 상태 변경 요청(GET·HEAD·OPTIONS·TRACE 제외)의 `Origin`, 없으면 `Referer`가 우리 도메인인지 필터에서 확인합니다. 무상태라 토큰 발급·회전·저장이 필요 없습니다. 시청 자리와 유료 재생 기록을 바꾸는 스트림 URL 발급은 POST로만 받습니다([ADR 0021](docs/adr/0021-stream-url-post-only.md)).
 - 둘 다 없으면 **거부**(403)합니다. 브라우저는 상태 변경 요청에 `Origin`을 붙이므로 정상 사용자는 막히지 않고, 헤더를 뺀 요청은 출처를 확인할 수 없어 통과시킬 근거가 없습니다. 출처 헤더를 보내지 않는 결제 웹훅 경로만 검사에서 뺍니다.
 - 기본 켜짐이되 **킬 스위치**(`APP_SECURITY_ORIGIN_CHECK_ENABLED`)를 둬서, 오탐으로 서비스가 막히면 재배포 없이 끌 수 있게 했습니다.
 

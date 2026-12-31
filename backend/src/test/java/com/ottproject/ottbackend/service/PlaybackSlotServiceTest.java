@@ -198,16 +198,16 @@ class PlaybackSlotServiceTest {
                         new PlaybackController(slots, security))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
-        mvc.perform(get("/api/episodes/4/stream-url").session(first)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/episodes/4/stream-url").session(first)).andExpect(status().isForbidden());
         assertThat(redis.hasKey("ott:playback:slots:v1:1")).isFalse();
-        mvc.perform(get("/api/episodes/1/stream-url")
+        mvc.perform(post("/api/episodes/1/stream-url")
                         .param("playbackId", "invalid")
                         .session(first))
                 .andExpect(status().isBadRequest());
-        mvc.perform(get("/api/episodes/1/stream-url").session(first))
+        mvc.perform(post("/api/episodes/1/stream-url").session(first))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"));
-        mvc.perform(get("/api/episodes/1/stream-url").session(second))
+        mvc.perform(post("/api/episodes/1/stream-url").session(second))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONCURRENT_STREAM_LIMIT"))
                 .andExpect(jsonPath("$.limit").value(1));
@@ -243,7 +243,7 @@ class PlaybackSlotServiceTest {
                         new EpisodeController(player, security, unavailable, mock(PaidPlaybackService.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
-        mvc.perform(get("/api/episodes/1/stream-url").session(session))
+        mvc.perform(post("/api/episodes/1/stream-url").session(session))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string("Retry-After", "1"));
         org.mockito.Mockito.verify(player, org.mockito.Mockito.never()).getStreamUrl(1L, 1L);

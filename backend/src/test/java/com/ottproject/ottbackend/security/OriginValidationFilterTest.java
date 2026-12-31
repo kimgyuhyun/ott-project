@@ -152,28 +152,6 @@ class OriginValidationFilterTest {
     }
 
     @Test
-    void streamSlotRequestsRequireSameOrigin() throws Exception {
-        for (String method : Set.of("GET", "HEAD")) {
-            String path = "/api/episodes/1/stream-url";
-            MockHttpServletRequest allowed = new MockHttpServletRequest(method, path);
-            allowed.setServletPath(path);
-            allowed.addHeader("Referer", "https://laputa.kozow.com/player");
-            assertThat(run(filter, allowed).getStatus()).isEqualTo(200);
-            assertThat(proceeded(allowed)).isTrue();
-
-            MockHttpServletRequest blocked = new MockHttpServletRequest(method, path);
-            blocked.setServletPath(path);
-            blocked.addHeader("Referer", "https://evil.kozow.com/attack");
-            assertThat(run(filter, blocked).getStatus()).isEqualTo(403);
-            assertThat(proceeded(blocked)).isFalse();
-
-            MockHttpServletRequest missing = new MockHttpServletRequest(method, path);
-            missing.setServletPath(path);
-            assertThat(run(filter, missing).getStatus()).isEqualTo(403);
-        }
-    }
-
-    @Test
     @DisplayName("스트림 URL POST 는 우리 출처만 통과하고, 다른 출처이거나 출처 헤더가 없으면 403")
     void streamUrlPostRequiresSameOrigin() throws Exception {
         String path = "/api/episodes/1/stream-url";

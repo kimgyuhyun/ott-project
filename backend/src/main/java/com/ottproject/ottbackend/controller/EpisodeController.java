@@ -26,7 +26,7 @@ import org.springframework.web.bind.annotation.*;
  *
  * 엔드포인트 개요
  * - GET /api/episodes/{id}/next: 다음 에피소드 조회
- * - POST /api/episodes/{id}/stream-url: 스트림 URL 발급 (열려 있던 구버전 화면을 위해 GET 도 받는다)
+ * - POST /api/episodes/{id}/stream-url: 스트림 URL 발급
  * - POST /api/episodes/{id}/progress: 시청 진행률 저장
  * - GET /api/episodes/{id}/progress: 시청 진행률 조회
  */
@@ -57,10 +57,8 @@ public class EpisodeController {
     @ApiResponse(responseCode = "200", description = "발급 성공")
     @ApiResponse(responseCode = "403", description = "재생 권한 없음")
     @ApiResponse(responseCode = "404", description = "볼 수 없는 회차(없음·비공개·숨긴 작품)")
-    // 시청 자리와 유료 재생 기록을 바꾸므로 POST 로 부른다. GET 은 배포 전에 열어 둔 화면이 계속 재생되도록 남겨 둔다.
-    @RequestMapping(
-            value = "/{id}/stream-url",
-            method = {RequestMethod.GET, RequestMethod.POST})
+    // 시청 자리와 유료 재생 기록을 바꾸므로 POST 로만 받는다.
+    @PostMapping("/{id}/stream-url")
     public ResponseEntity<Map<String, String>> getStreamUrl(
             @Parameter(description = "에피소드 ID") @PathVariable Long id,
             @RequestParam(required = false) String playbackId,
