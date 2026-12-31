@@ -1,6 +1,6 @@
 # 0017. Redis ZSET과 Lua로 동시 시청 수를 제한한다
 
-- 상태: 채택
+- 상태: 일부 대체됨(GET/HEAD 출처 검사 → 0021)
 - 관련: [0008 HLS 서명](0008-hls-cascade-signing.md), [0015 URL 갱신](0015-hls-url-renewal.md), [0016 Redis 복구](0016-redis-aof-recovery.md)
 
 ## 배경

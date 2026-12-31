@@ -5,6 +5,8 @@ import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -16,6 +18,7 @@ import com.ottproject.ottbackend.service.PlaybackSlotService;
 import com.ottproject.ottbackend.service.PlayerService;
 import com.ottproject.ottbackend.util.SecurityUtil;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -37,43 +40,51 @@ class EpisodeStreamUrlDeniedTest {
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
 
-    @ParameterizedTest(name = "{0} 볼 수 없는 회차 {1} → {2}")
-    @CsvSource({"GET, true, 404", "GET, false, 403", "POST, true, 404", "POST, false, 403"})
+    @ParameterizedTest(name = "볼 수 없는 회차 {0} → {1}")
+    @CsvSource({"true, 404", "false, 403"})
     @DisplayName("볼 수 없는 회차는 404, 멤버십이 필요한 회차는 403으로 거절한다")
-    void separatesUnavailableFromMembership(String method, boolean unavailable, int expected) throws Exception {
+    void separatesUnavailableFromMembership(boolean unavailable, int expected) throws Exception {
         given(security.getCurrentUserIdOrNull(session)).willReturn(1L);
         given(player.isUnavailable(4L)).willReturn(unavailable);
 
-        mvc.perform(request(HttpMethod.valueOf(method), "/api/episodes/4/stream-url")
-                        .session(session))
-                .andExpect(status().is(expected));
+        mvc.perform(post("/api/episodes/4/stream-url").session(session)).andExpect(status().is(expected));
     }
 
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"GET", "POST"})
+    @Test
     @DisplayName("로그인하지 않으면 볼 수 없는 회차여도 로그인 안내(403)가 먼저다")
-    void anonymousIsAskedToLogin(String method) throws Exception {
+    void anonymousIsAskedToLogin() throws Exception {
         given(security.getCurrentUserIdOrNull(session)).willReturn(null);
         given(player.isUnavailable(4L)).willReturn(true);
 
-        mvc.perform(request(HttpMethod.valueOf(method), "/api/episodes/4/stream-url")
-                        .session(session))
-                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/episodes/4/stream-url").session(session)).andExpect(status().isForbidden());
     }
 
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"GET", "POST"})
+    @Test
     @DisplayName("동시 시청 한도를 넘으면 409로 거절하고 유료 재생 기록을 남기지 않는다")
-    void concurrentLimitIsConflictWithoutRecord(String method) throws Exception {
+    void concurrentLimitIsConflictWithoutRecord() throws Exception {
         given(security.getCurrentUserIdOrNull(session)).willReturn(1L);
         given(player.canStream(1L, 4L)).willReturn(true);
         willThrow(new ConcurrentStreamLimitException(1)).given(slots).acquire(1L, session.getId(), null);
 
-        mvc.perform(request(HttpMethod.valueOf(method), "/api/episodes/4/stream-url")
-                        .session(session))
+        mvc.perform(post("/api/episodes/4/stream-url").session(session))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONCURRENT_STREAM_LIMIT"));
 
         verify(paidPlayback, never()).record(1L, 4L);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"GET", "HEAD"})
+    @DisplayName("볼 수 있는 회차여도 GET 과 HEAD 는 405로 거절하고 시청 자리와 유료 재생 기록을 남기지 않는다")
+    void readMethodsAreNotAllowedAndLeaveNoState(String method) throws Exception {
+        given(security.getCurrentUserIdOrNull(session)).willReturn(1L);
+        given(player.canStream(1L, 4L)).willReturn(true);
+        given(player.getStreamUrl(1L, 4L)).willReturn("https://example.invalid/master.m3u8");
+
+        mvc.perform(request(HttpMethod.valueOf(method), "/api/episodes/4/stream-url")
+                        .session(session))
+                .andExpect(status().isMethodNotAllowed());
+
+        verifyNoInteractions(slots, paidPlayback);
     }
 }

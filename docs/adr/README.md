@@ -22,12 +22,13 @@
 | [0012](0012-published-containers-keep-egress.md) | 호스트 포트를 공개하는 컨테이너의 아웃바운드는 망 설정으로 막지 않는다 | 채택 (조건부) | 실측 (NAT 끈 브리지도 아웃바운드 열림) |
 | [0013](0013-migrate-outside-app.md) | DB 마이그레이션은 앱이 아니라 일회성 migrate 컨테이너가 한다 | 채택 | 실측 (앱·redis·frontend 에 슈퍼유저 비밀번호) |
 | [0014](0014-web-tier-split.md) | 백엔드를 frontend 와 다른 망(web-api)에 두고 nginx 만 양쪽에 붙인다 | 채택 | 실측 (frontend → actuator 6/6 응답) |
-| [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 채택 | 만료 재현과 대안 비교 |
+| [0015](0015-hls-url-renewal.md) | HLS 서명 URL을 한 시간 단위로 발급하고 만료 시 재생을 복구한다. 0008을 보완 | 일부 대체됨(GET 발급 → 0021) | 만료 재현과 대안 비교 |
 | [0016](0016-redis-aof-recovery.md) | 단일 Redis에 AOF를 적용하고 장애 응답과 복구 시간을 제한한다 | 채택 | 장애 전후 1,260건 및 데이터 복구 실측 |
-| [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 채택 | 동시 요청 20건에서 허용 20 → 4 (5회) |
+| [0017](0017-concurrent-stream-limit.md) | Redis ZSET과 Lua로 동시 시청 수를 제한한다 | 일부 대체됨(GET/HEAD 출처 검사 → 0021) | 동시 요청 20건에서 허용 20 → 4 (5회) |
 | [0018](0018-hls-hmac-signature.md) | HLS 서명을 HMAC-SHA256으로 전환한다 | 채택 | 고정 벡터와 로컬 처리시간 비교 |
 | [0019](0019-hls-directory-signature.md) | HLS 조각의 서명을 디렉터리 단위로 재사용한다 | 채택 | 서명 호출 수와 로컬 처리시간 비교 |
 | [0020](0020-redis-health-restart.md) | 응답하지 않는 단일 Redis를 워치독으로 재시작한다. 0016을 보완 | 채택 | SIGSTOP·AOF 복구 실측 |
+| [0021](0021-stream-url-post-only.md) | 재생 주소 발급을 POST 로만 받는다 | 채택 | 대안 3개 비교 |
 
 ## 아직 안 쓴 후보
 
