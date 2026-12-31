@@ -263,7 +263,10 @@ jobs:
           trivyignores: 'backend/.trivyignore'   # 사유·만료일이 붙은 예외만. 만료되면 다시 막힌다.
       - name: Push backend image (by commit SHA)
         if: github.ref == 'refs/heads/main'
-        run: docker push ${{ steps.img.outputs.ref }}:${{ github.sha }}
+        env:
+          IMAGE_REPO: ${{ steps.img.outputs.ref }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: bash .github/scripts/push-image.sh
       - name: Capture backend image digest
         id: digest
         if: github.ref == 'refs/heads/main'
@@ -461,7 +464,10 @@ jobs:
           format: 'table'
       - name: Push image (by commit SHA)
         if: github.ref == 'refs/heads/main'
-        run: docker push ${{ steps.img.outputs.ref }}:${{ github.sha }}
+        env:
+          IMAGE_REPO: ${{ steps.img.outputs.ref }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: bash .github/scripts/push-image.sh
       - name: Capture image digest
         if: github.ref == 'refs/heads/main'
         env:
@@ -518,7 +524,10 @@ jobs:
           format: 'table'
       - name: Push migrate image (by commit SHA)
         if: github.ref == 'refs/heads/main'
-        run: docker push ${{ steps.img.outputs.ref }}:${{ github.sha }}
+        env:
+          IMAGE_REPO: ${{ steps.img.outputs.ref }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: bash .github/scripts/push-image.sh
       - name: Capture migrate image digest
         if: github.ref == 'refs/heads/main'
         env:
@@ -620,7 +629,10 @@ jobs:
           format: 'table'
       - name: Push frontend image (by commit SHA)
         if: github.ref == 'refs/heads/main'
-        run: docker push ${{ steps.img.outputs.ref }}:${{ github.sha }}
+        env:
+          IMAGE_REPO: ${{ steps.img.outputs.ref }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: bash .github/scripts/push-image.sh
       - name: Capture frontend image digest
         id: digest
         if: github.ref == 'refs/heads/main'
