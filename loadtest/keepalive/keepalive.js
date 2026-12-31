@@ -75,7 +75,7 @@ export default function (data) {
     const aniId = data.aniIds[Math.floor(Math.random() * data.aniIds.length)];
     res = http.get(`${BASE}/api/anime/${aniId}`, { headers, tags: { name: 'anime_detail' } });
   } else {
-    res = http.get(`${BASE}/api/episodes/${ep}/stream-url`, { headers, tags: { name: 'stream_url' } });
+    res = http.post(`${BASE}/api/episodes/${ep}/stream-url`, null, { headers, tags: { name: 'stream_url' } });
   }
   check(res, { 'status 200': (r) => r.status === 200 });
 }

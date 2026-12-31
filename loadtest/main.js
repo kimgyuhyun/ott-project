@@ -294,7 +294,7 @@ export default function (data) {
 
   // ── 재생 시작 (약 8%) ──
   if (smoke || Math.random() < 0.11) {
-    const res = http.get(`${BASE}/api/episodes/${myEpisodeId}/stream-url`, {
+    const res = http.post(`${BASE}/api/episodes/${myEpisodeId}/stream-url`, null, {
       headers: getHeaders,
       jar: vuJar,
       tags: { name: 'stream_url' },

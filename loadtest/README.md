@@ -35,7 +35,7 @@ VU 1명이 시청자 1명을 모사한다. 매 5초마다 진행률을 저장하
 |---|---|---|
 | 진행률 저장 | ~72% | POST /api/episodes/{id}/progress |
 | 목록/상세 조회 | ~20% | GET /api/anime, GET /api/anime/{id} |
-| 스트림 URL 발급 | ~8% | GET /api/episodes/{id}/stream-url |
+| 스트림 URL 발급 | ~8% | POST /api/episodes/{id}/stream-url |
 | 로그인 | VU당 1회 | POST /api/auth/login |
 
 ## 준비
