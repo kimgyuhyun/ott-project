@@ -236,8 +236,8 @@ public class SecurityConfig {
                                 userInfo -> userInfo.userService(OAuth2UserService) // OAuth2 사용자 정보 처리 서비스
                                 ))
                 .userDetailsService(localUserDetailsService) // 기존 이메일 로그인용 customUserDetailService 등록
-                // CSRF 방어(오리진 검증): 상태변경 요청의 출처가 우리 도메인인지 확인. SameSite=Lax 위 한 겹.
-                // 공용 도메인(kozow.com) 특성상 SameSite 만으론 이웃 서브도메인 위조를 못 막아 추가한다.
+                // CSRF 추가 방어(오리진 검증): 상태변경 요청의 출처가 우리 도메인인지 확인. 기본 방어는 SameSite=Lax.
+                // SameSite 판정은 브라우저 구현과 공개 목록(Public Suffix List)에 달려 있어 서버에서도 확인한다.
                 // APP_SECURITY_ORIGIN_CHECK_ENABLED=false 로 즉시 끌 수 있는 킬스위치 제공(기본 ON).
                 .addFilterBefore(
                         new OriginValidationFilter(
