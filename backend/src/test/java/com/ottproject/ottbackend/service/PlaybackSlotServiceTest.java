@@ -99,6 +99,7 @@ class PlaybackSlotServiceTest {
         // 만료 판정은 Redis 서버 시각으로 하므로, 테스트 쪽 시계에 기대지 않도록 이미 만료된 자리를 직접 넣는다.
         redis.opsForZSet().add(key, "expired", 1);
         assertThat(redis.opsForZSet().size(key)).isEqualTo(4);
+        redis.expire(key, 10, TimeUnit.SECONDS);
 
         slots.acquire(2L, "b", UUID.randomUUID().toString());
 
@@ -106,6 +107,7 @@ class PlaybackSlotServiceTest {
                 .hasSize(4)
                 .containsAll(liveSlots)
                 .doesNotContain("expired");
+        assertThat(redis.getExpire(key)).isGreaterThan(10);
     }
 
     @Test
