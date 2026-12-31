@@ -12,9 +12,9 @@ import com.ottproject.ottbackend.controller.PlaybackController;
 import com.ottproject.ottbackend.exception.ConcurrentStreamLimitException;
 import com.ottproject.ottbackend.exception.GlobalExceptionHandler;
 import com.ottproject.ottbackend.util.SecurityUtil;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
@@ -90,15 +90,22 @@ class PlaybackSlotServiceTest {
     }
 
     @Test
-    void expiredSlotIsRemovedWhileOtherSlotKeepsKeyAlive() throws InterruptedException {
-        String first = UUID.randomUUID().toString();
-        slots.acquire(2L, "a", first, Duration.ofMillis(50));
+    void expiredSlotIsRemovedWhileOtherSlotKeepsKeyAlive() {
+        String key = "ott:playback:slots:v1:2";
         for (int i = 0; i < 3; i++) {
             slots.acquire(2L, "a", UUID.randomUUID().toString());
         }
-        Thread.sleep(100);
-        slots.acquire(2L, "b", first);
-        assertThat(redis.opsForZSet().size("ott:playback:slots:v1:2")).isEqualTo(4);
+        Set<String> liveSlots = redis.opsForZSet().range(key, 0, -1);
+        // 만료 판정은 Redis 서버 시각으로 하므로, 테스트 쪽 시계에 기대지 않도록 이미 만료된 자리를 직접 넣는다.
+        redis.opsForZSet().add(key, "expired", 1);
+        assertThat(redis.opsForZSet().size(key)).isEqualTo(4);
+
+        slots.acquire(2L, "b", UUID.randomUUID().toString());
+
+        assertThat(redis.opsForZSet().range(key, 0, -1))
+                .hasSize(4)
+                .containsAll(liveSlots)
+                .doesNotContain("expired");
     }
 
     @Test
