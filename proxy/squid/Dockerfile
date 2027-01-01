@@ -10,7 +10,7 @@
 # Base is pinned by digest (2절 [절대] latest 금지). Dependabot moves it via the docker
 # ecosystem the same way it moves backend/Dockerfile.
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS build
 
 # --no-scripts: the package's post-install script would adduser/addgroup inside the staging
 # root, which needs a shell there. We create the account ourselves below instead.
